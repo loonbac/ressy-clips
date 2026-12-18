@@ -10,46 +10,72 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/loonbac/ressy-clips/internal/capture"
 	"github.com/loonbac/ressy-clips/internal/clips"
+	"github.com/loonbac/ressy-clips/internal/config"
 	"github.com/loonbac/ressy-clips/internal/feedback"
 	"github.com/loonbac/ressy-clips/internal/grammar"
+	"github.com/loonbac/ressy-clips/internal/upload"
 	"github.com/loonbac/ressy-clips/internal/voice"
 )
 
-func defaultClipsDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "clips"
+// configPathFromArgs hace un pre-parseo mínimo de -config para cargar el
+// archivo antes de definir el resto de flags con sus valores como defecto.
+func configPathFromArgs() string {
+	path := config.DefaultPath()
+	for i, a := range os.Args[1:] {
+		if a == "-config" && i+1 < len(os.Args)-1 {
+			return os.Args[i+2]
+		}
+		if strings.HasPrefix(a, "-config=") {
+			return strings.TrimPrefix(a, "-config=")
+		}
 	}
-	return filepath.Join(home, "Videos", "ressy-clips")
+	return path
 }
 
 func main() {
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
+	if len(os.Args) > 1 && os.Args[1] == "drive" {
+		if len(os.Args) > 2 && os.Args[2] == "connect" {
+			os.Exit(runDriveConnect(context.Background()))
+		}
+		fmt.Fprintln(os.Stderr, "uso: ressy-clips drive connect")
+		os.Exit(2)
+	}
 
-	recorderBin := flag.String("recorder-bin", "wf-recorder", "grabador de pantalla (wlr-screencopy)")
-	ffmpegBin := flag.String("ffmpeg-bin", "ffmpeg", "ffmpeg")
-	ffprobeBin := flag.String("ffprobe-bin", "ffprobe", "ffprobe")
-	niriBin := flag.String("niri-bin", "niri", "binario de niri para autodetectar la salida landscape")
-	output := flag.String("output", "", "salida de pantalla a grabar (vacío = autodetectada landscape vía niri)")
-	monitor := flag.String("monitor", "", "fuente pulse del monitor (vacío = autodetectada)")
-	mic := flag.String("mic", "", "fuente pulse del micrófono (vacío = autodetectada)")
-	clipsDir := flag.String("clips-dir", defaultClipsDir(), "carpeta de clips resultantes")
-	segmentsDir := flag.String("segments-dir", filepath.Join(os.TempDir(), "ressy-clips", "segments"), "carpeta de segmentos en disco")
-	retentionMin := flag.Int("retention-minutes", 5, "minutos de captura retenidos en disco")
-	segmentSecs := flag.Int("segment-seconds", 5, "segundos por segmento")
-	framerate := flag.Int("framerate", 60, "fps de captura")
-	bitrateMbps := flag.Int("bitrate-mbps", 12, "bitrate de video NVENC en Mbps")
-	maxClipSecs := flag.Int("max-clip-seconds", 300, "duración máxima de un clip hablado")
-	defaultSecs := flag.Int("default-clip-seconds", 30, "duración si la orden no dice otra")
-	whisperBin := flag.String("whisper-bin", "whisper-cli", "binario whisper.cpp")
-	whisperModel := flag.String("whisper-model", "", "modelo GGML para whisper (vacío = voz desactivada)")
-	noVoice := flag.Bool("no-voice", false, "no abrir el micrófono")
-	noFeedback := flag.Bool("no-feedback", false, "sin notificación ni tono al detectar/guardar clips")
+	cfgPath := configPathFromArgs()
+	cfg, cfgErr := config.Load(cfgPath)
+	if cfgErr != nil {
+		log.Fatalf("configuración: %v", cfgErr)
+	}
+	_ = flag.String("config", cfgPath, "archivo de configuración (la TUI lo escribe; los flags mandan)")
+	recorderBin := flag.String("recorder-bin", cfg.RecorderBin, "grabador de pantalla (wlr-screencopy)")
+	ffmpegBin := flag.String("ffmpeg-bin", cfg.FFmpegBin, "ffmpeg")
+	ffprobeBin := flag.String("ffprobe-bin", cfg.FFProbeBin, "ffprobe")
+	niriBin := flag.String("niri-bin", cfg.NiriBin, "binario de niri para autodetectar la salida landscape")
+	output := flag.String("output", cfg.Output, "salida de pantalla a grabar (vacío = autodetectada landscape vía niri)")
+	monitor := flag.String("monitor", cfg.MonitorSource, "fuente pulse del monitor (vacío = autodetectada)")
+	mic := flag.String("mic", cfg.MicSource, "fuente pulse del micrófono (vacío = autodetectada)")
+	clipsDir := flag.String("clips-dir", cfg.ClipsDir, "carpeta de clips resultantes")
+	segmentsDir := flag.String("segments-dir", cfg.SegmentsDir, "carpeta de segmentos en disco")
+	retentionMin := flag.Int("retention-minutes", cfg.RetentionMinutes, "minutos de captura retenidos en disco")
+	segmentSecs := flag.Int("segment-seconds", cfg.SegmentSeconds, "segundos por segmento")
+	framerate := flag.Int("framerate", cfg.Framerate, "fps de captura")
+	bitrateMbps := flag.Int("bitrate-mbps", cfg.BitrateMbps, "bitrate de video NVENC en Mbps")
+	maxClipSecs := flag.Int("max-clip-seconds", cfg.MaxClipSeconds, "duración máxima de un clip hablado")
+	defaultSecs := flag.Int("default-clip-seconds", cfg.DefaultClipSeconds, "duración si la orden no dice otra")
+	whisperBin := flag.String("whisper-bin", cfg.WhisperBin, "binario whisper.cpp")
+	whisperModel := flag.String("whisper-model", cfg.WhisperModel, "modelo GGML para whisper (vacío = ruta por defecto, se descarga si falta)")
+	noVoice := flag.Bool("no-voice", cfg.NoVoice, "no abrir el micrófono")
+	noFeedback := flag.Bool("no-feedback", cfg.NoFeedback, "sin notificación ni tono al detectar/guardar clips")
+	driveRemote := flag.String("drive-remote", cfg.DriveRemote, "remoto rclone para subir clips (vacío = clips locales)")
+	drivePath := flag.String("drive-path", cfg.DrivePath, "carpeta destino en el remoto")
+	rcloneBin := flag.String("rclone-bin", cfg.RcloneBin, "binario rclone")
 	noCapture := flag.Bool("no-capture", false, "no grabar pantalla (solo voz; para pruebas)")
 	smokeClip := flag.Int("smoke-clip-seconds", 0, "si >0: extrae un clip de esa duración al cubrirla y sale (prueba de captura)")
 	flag.Parse()
@@ -94,6 +120,22 @@ func main() {
 		}
 		defer mgr.Stop()
 		go mgr.RunMaintainer(ctx)
+	}
+
+	if *driveRemote != "" {
+		up := &upload.RcloneUploader{Bin: *rcloneBin, Remote: *driveRemote, Dest: *drivePath, Timeout: 15 * time.Minute}
+		go upload.Run(ctx, *clipsDir, up, func(path string, err error) {
+			if err != nil {
+				log.Printf("subida pendiente %s: %v (reintenta en 1 min)", filepath.Base(path), err)
+				return
+			}
+			actx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if nerr := feedback.Notify(actx, "Clip subido a tu Drive", filepath.Base(path)); nerr != nil {
+				log.Printf("notificación de subida: %v", nerr)
+			}
+		})
+		log.Printf("subida a Drive activa: %s:%s (el clip local se borra al verificarse)", *driveRemote, *drivePath)
 	}
 
 	// segmentoCubierto dice si la línea de tiempo ya contiene [end-dur, end].
@@ -173,8 +215,15 @@ func main() {
 		log.Fatal("smoke clip: los segmentos no cubrieron la duración en 90 s")
 	}
 
+	if !*noVoice && *whisperModel == "" {
+		*whisperModel = voice.DefaultModelPath()
+		if err := voice.EnsureModel(ctx, *whisperModel); err != nil {
+			log.Printf("modelo whisper no disponible (%v); voz desactivada", err)
+			*noVoice = true
+		}
+	}
 	if !*noVoice {
-		tr, err := voice.NewWhisperTranscriber(*whisperBin, *whisperModel, "es", 15*time.Second)
+		tr, err := voice.NewWhisperTranscriber(*whisperBin, *whisperModel, cfg.WhisperLang, 15*time.Second)
 		if err != nil {
 			log.Printf("voz desactivada: %v", err)
 		} else {
