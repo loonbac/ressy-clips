@@ -9,12 +9,14 @@ type Segmenter struct {
 	hangoverFrames int
 	maxFrames      int
 	minSamples     int
+	preFrames      int // frames previos al disparo que se anteponen al enunciado
 
 	noiseFloor float64
 	inSpeech   bool
 	silence    int
 	speech     int // frames por encima del umbral de silencio: lo que dura la voz de verdad
 	buf        []int16
+	pre        [][]int16
 	frames     int
 }
 
@@ -24,6 +26,7 @@ func NewSegmenter(sampleRate int) *Segmenter {
 		hangoverFrames: 35,       // ~700 ms de silencio cierran el enunciado
 		maxFrames:      400,      // ~8 s máximo por enunciado
 		minSamples:     sampleRate * 35 / 100, // ~0,35 s de voz real: una orden corta y rápida no se descarta
+		preFrames:      15, // ~300 ms de pre-roll: el ataque suave de la primera sílaba no se pierde
 		noiseFloor:     0.001,
 	}
 }
@@ -58,13 +61,23 @@ func (s *Segmenter) Process(frame []int16) ([]int16, bool) {
 	if !s.inSpeech {
 		if level <= s.speechThreshold() {
 			s.noiseFloor = 0.995*s.noiseFloor + 0.005*level
+			// Anillo de pre-roll: los frames suaves previos al disparo (el ataque
+			// de «Reci…») quedan dentro del enunciado en vez de perderse.
+			s.pre = append(s.pre, append([]int16(nil), frame...))
+			if len(s.pre) > s.preFrames {
+				s.pre = s.pre[len(s.pre)-s.preFrames:]
+			}
 			return nil, false
 		}
 		s.inSpeech = true
 		s.silence = 0
 		s.speech = 0
 		s.buf = s.buf[:0]
-		s.frames = 0
+		for _, pf := range s.pre {
+			s.buf = append(s.buf, pf...)
+		}
+		s.pre = s.pre[:0]
+		s.frames = len(s.buf) / FrameSamples
 	}
 	s.buf = append(s.buf, frame...)
 	s.frames++

@@ -71,6 +71,41 @@ func TestSegmenterDetectsQuietSpeech(t *testing.T) {
 	t.Fatal("la voz baja realista no fue detectada")
 }
 
+func TestSegmenterPreservesSoftOnset(t *testing.T) {
+	// El ataque suave (amp 120, bajo el umbral de disparo pero sobre el de silencio)
+	// debe quedar dentro del enunciado: sin pre-roll se pierden las primeras sílabas.
+	seg := NewSegmenter(DefaultSampleRate)
+	for i := 0; i < 30; i++ {
+		seg.Process(constFrame(20))
+	}
+	for i := 0; i < 10; i++ {
+		seg.Process(constFrame(120))
+	}
+	for i := 0; i < 40; i++ {
+		seg.Process(constFrame(8000))
+	}
+	var utt []int16
+	for i := 0; i < 60; i++ {
+		if u, ok := seg.Process(constFrame(20)); ok {
+			utt = u
+			break
+		}
+	}
+	if len(utt) == 0 {
+		t.Fatal("sin enunciado")
+	}
+	firstLoud := -1
+	for i, s := range utt {
+		if s == 8000 {
+			firstLoud = i
+			break
+		}
+	}
+	if firstLoud <= 0 || utt[firstLoud-1] != 120 {
+		t.Fatalf("el ataque suave se perdió: primer frame fuerte en %d", firstLoud)
+	}
+}
+
 func TestSegmenterIgnoresShortBurst(t *testing.T) {
 	seg := NewSegmenter(DefaultSampleRate)
 	seg.Process(constFrame(12000))
