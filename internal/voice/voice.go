@@ -91,6 +91,7 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 			// cuando el usuario dejó de hablar y no al llegar el texto.
 			end := time.Now()
 			go func(samples []int16, end time.Time) {
+				normalizeUtterance(samples) // nivel parejo lejos/cerca del micrófono, sin recortar
 				text, err := tr.Transcribe(ctx, samples, DefaultSampleRate)
 				if err != nil {
 					log.Printf("transcripción: %v", err)
