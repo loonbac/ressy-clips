@@ -25,14 +25,23 @@ Daemon sin UI que graba la pantalla a **1080p60** en continuo (segmentos NVENC c
    CGO_ENABLED=0 go build -o ressy-clips ./cmd/ressy-clips
    ```
 
-3. **Correr** (wf-recorder y whisper llegan por Nix; la salida landscape 1080p se autodetecta vía niri):
+3. **Conectar Google Drive** (una sola vez; abre tu navegador para el login y deja todo guardado):
 
    ```sh
-   nix shell nixpkgs#wf-recorder nixpkgs#whisper-cpp -c ./ressy-clips \
-     -whisper-model ~/.local/share/ressy-clips/models/ggml-base-q5_1.bin
+   nix shell nixpkgs#rclone -c ./ressy-clips drive connect
    ```
 
-   Los clips quedan en `~/Videos/ressy-clips/`; los segmentos se podan solos tras 5 min. `-no-feedback` apaga notificación y sonido; `-h` lista el resto de flags (fps, bitrate, retención, fuentes de audio).
+   A partir de ahí los clips se suben solos a tu Drive (`ressy-clips/`) y el archivo local se borra tras verificarse la subida. Sin conectar Drive, los clips quedan en `~/Videos/ressy-clips/`.
+
+4. **Correr** (todo se autodetecta: salida landscape, fuentes pulse y modelo de whisper, que se descarga solo si falta):
+
+   ```sh
+   nix shell nixpkgs#wf-recorder nixpkgs#whisper-cpp nixpkgs#rclone -c ./ressy-clips
+   ```
+
+   Los segmentos se podan solos tras 5 min. `-no-feedback` apaga notificación y sonido; `-h` lista los flags avanzados.
+
+5. **TUI de configuración** (`./ressy-clips tui`): tablero mínimo con el estado (daemon, Drive, modelo), conexión a Drive con Enter, y los ajustes esenciales (retención, duración por defecto, voz, avisos). `s` guarda y aplica reiniciando el daemon.
 
 ## Backend eficiente: kmsgrab evaluado y descartado en esta GPU
 
