@@ -85,15 +85,35 @@ func main() {
 		go mgr.RunMaintainer(ctx)
 	}
 
+	// segmentoCubierto dice si la línea de tiempo ya contiene [end-dur, end].
+	segmentoCubierto := func(segs []capture.Segment, end time.Time, dur time.Duration) bool {
+		return len(segs) > 0 && !segs[0].Start.After(end.Add(-dur)) && !segs[len(segs)-1].End().Before(end.Add(-250*time.Millisecond))
+	}
 	extractAt := func(end time.Time, dur time.Duration) error {
 		if mgr == nil {
 			return fmt.Errorf("captura desactivada")
 		}
-		segs, err := mgr.Segments(ctx)
-		if err != nil {
-			return err
+		// El segmento que contiene el fin del enunciado puede seguir abierto:
+		// se espera a que cierre (como mucho un segmento) antes de extraer;
+		// si no cubre, Extract devuelve su error nombrado en vez de un clip corto.
+		var segs []capture.Segment
+		deadline := time.Now().Add(12 * time.Second)
+		for {
+			var err error
+			segs, err = mgr.Segments(ctx)
+			if err != nil {
+				return err
+			}
+			if segmentoCubierto(segs, end, dur) || time.Now().After(deadline) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(250 * time.Millisecond):
+			}
 		}
-		refs := make([]clips.SegmentRef, len(segs))
+		refs := make([]clips.SegmentRef, len(segs)) // ya cubierto o vencido el plazo: Extract juzga
 		for i, s := range segs {
 			refs[i] = clips.SegmentRef{Path: s.Path, Start: s.Start, Duration: s.Duration}
 		}
