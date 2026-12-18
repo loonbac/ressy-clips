@@ -20,8 +20,13 @@ type WhisperTranscriber struct {
 	Bin     string
 	Model   string
 	Lang    string
+	Prompt  string
 	Timeout time.Duration
 }
+
+// DefaultPrompt sesga al decodificador hacia el vocabulario de órdenes: con la
+// voz deformada (p. ej. riéndose), whisper tiende a nombres conocidos.
+const DefaultPrompt = "Ressy, clipea esto. Ressy, saca un clip. Ressy, clipea cuarenta segundos. Ressy, clipea un minuto."
 
 // NewWhisperTranscriber valida binario y modelo antes de arrancar nada.
 func NewWhisperTranscriber(bin, model, lang string, timeout time.Duration) (*WhisperTranscriber, error) {
@@ -40,7 +45,7 @@ func NewWhisperTranscriber(bin, model, lang string, timeout time.Duration) (*Whi
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	return &WhisperTranscriber{Bin: bin, Model: model, Lang: lang, Timeout: timeout}, nil
+	return &WhisperTranscriber{Bin: bin, Model: model, Lang: lang, Prompt: DefaultPrompt, Timeout: timeout}, nil
 }
 
 func writeWAV(samples []int16, sampleRate int) []byte {
@@ -65,6 +70,14 @@ func writeWAV(samples []int16, sampleRate int) []byte {
 	return buf.Bytes()
 }
 
+func (w *WhisperTranscriber) args(wavPath, prefix string) []string {
+	args := []string{"-m", w.Model, "-f", wavPath, "-l", w.Lang, "-nt", "-np", "-otxt", "-of", prefix}
+	if w.Prompt != "" {
+		args = append(args, "--prompt", w.Prompt)
+	}
+	return args
+}
+
 // Transcribe escribe el enunciado como WAV temporal y ejecuta whisper-cli.
 func (w *WhisperTranscriber) Transcribe(ctx context.Context, samples []int16, sampleRate int) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, w.Timeout)
@@ -79,7 +92,7 @@ func (w *WhisperTranscriber) Transcribe(ctx context.Context, samples []int16, sa
 		return "", err
 	}
 	prefix := filepath.Join(dir, "utt")
-	args := []string{"-m", w.Model, "-f", wavPath, "-l", w.Lang, "-nt", "-np", "-otxt", "-of", prefix}
+	args := w.args(wavPath, prefix)
 	out, err := exec.CommandContext(ctx, w.Bin, args...).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("whisper-cli: %w: %s", err, strings.TrimSpace(string(out)))

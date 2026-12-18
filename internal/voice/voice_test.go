@@ -208,6 +208,14 @@ func TestWhisperTranscriberWithFakeBinary(t *testing.T) {
 	}
 }
 
+func TestWhisperArgsIncludePrompt(t *testing.T) {
+	tr := &WhisperTranscriber{Bin: "whisper-cli", Model: "m.bin", Lang: "es", Prompt: DefaultPrompt}
+	args := strings.Join(tr.args("u.wav", "u"), " ")
+	if !strings.Contains(args, "--prompt Ressy") {
+		t.Fatalf("args sin prompt de sesgo: %s", args)
+	}
+}
+
 func TestWhisperTranscriberDisabledWithoutModel(t *testing.T) {
 	if _, err := NewWhisperTranscriber("whisper-cli", "", "es", time.Second); err == nil {
 		t.Fatal("sin modelo debe fallar al construir")
