@@ -37,8 +37,10 @@ func daemonArgs(cfg config.Config, cfgPath string) []string {
 	return args
 }
 
-type logLineMsg string
-type childExitMsg struct{}
+type logMsg struct {
+	text string
+	gen  int
+}
 type driveDoneMsg struct{ err error }
 
 type tuiModel struct {
@@ -51,14 +53,15 @@ type tuiModel struct {
 
 	mu       sync.Mutex
 	logs     []string
-	logsCh   chan string
+	logsCh   chan logMsg
 	child    *exec.Cmd
 	childDone chan error
 	running  bool
+	generation int
 }
 
 func initialModel(cfg config.Config, cfgPath, selfPath string) *tuiModel {
-	return &tuiModel{cfg: cfg, cfgPath: cfgPath, selfPath: selfPath, logsCh: make(chan string, 100), status: "daemon iniciando…"}
+	return &tuiModel{cfg: cfg, cfgPath: cfgPath, selfPath: selfPath, logsCh: make(chan logMsg, 100), status: "daemon iniciando…"}
 }
 
 func (m *tuiModel) Init() tea.Cmd {
@@ -72,11 +75,13 @@ func (m *tuiModel) waitLog() tea.Cmd {
 		if !ok {
 			return nil
 		}
-		return logLineMsg(line)
+		return line
 	}
 }
 
 func (m *tuiModel) startChild() {
+	m.generation++
+	gen := m.generation
 	args := daemonArgs(m.cfg, m.cfgPath)
 	cmd := exec.Command(m.selfPath, args...)
 	pr, pw, err := os.Pipe()
@@ -100,10 +105,10 @@ func (m *tuiModel) startChild() {
 		sc := bufio.NewScanner(pr)
 		sc.Buffer(make([]byte, 64*1024), 64*1024)
 		for sc.Scan() {
-			m.logsCh <- sc.Text()
+			m.logsCh <- logMsg{text: sc.Text(), gen: gen}
 		}
 		m.childDone <- cmd.Wait()
-		m.logsCh <- "\x00daemon-detenido"
+		m.logsCh <- logMsg{text: "\x00daemon-detenido", gen: gen}
 	}()
 	m.status = "daemon corriendo · guardado con s"
 }
@@ -121,6 +126,20 @@ func (m *tuiModel) stopChild() {
 	}
 	m.child = nil
 	m.running = false
+	// El reader encola el sentinel de salida DESPUÉS de señalar childDone:
+	// drenarlo aquí evita que llegue tras rearrancar y marque detenido al
+	// hijo nuevo (y que su consumo de logs se corte).
+	drained := false
+	for !drained {
+		select {
+		case line := <-m.logsCh:
+			if line.text == "\x00daemon-detenido" {
+				drained = true
+			}
+		case <-time.After(2 * time.Second):
+			drained = true
+		}
+	}
 }
 
 func (m *tuiModel) restartChild() {
@@ -215,12 +234,15 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
-	case logLineMsg:
-		line := string(msg)
+	case logMsg:
+		if msg.gen != m.generation {
+			return m, m.waitLog() // línea de un hijo anterior (p. ej. tras rearrancar): descartar
+		}
+		line := msg.text
 		if line == "\x00daemon-detenido" {
 			m.running = false
 			m.status = "daemon detenido: guarda con s para rearrancar"
-			return m, nil
+			return m, nil // ya no hay hijo que leer; el siguiente waitLog nace al rearrancar con s
 		}
 		m.mu.Lock()
 		m.logs = append(m.logs, line)
@@ -268,6 +290,7 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.restartChild()
 			m.status = "guardado y aplicado"
+			return m, m.waitLog()
 		}
 	}
 	return m, nil
@@ -315,7 +338,7 @@ func (m *tuiModel) View() string {
 }
 
 func runTUI() int {
-	cfgPath := configPathFromArgs()
+	cfgPath := configPathFromArgs(os.Args[1:])
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "configuración: %v\n", err)

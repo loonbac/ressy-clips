@@ -23,16 +23,19 @@ import (
 	"github.com/loonbac/ressy-clips/internal/voice"
 )
 
-// configPathFromArgs hace un pre-parseo mínimo de -config para cargar el
-// archivo antes de definir el resto de flags con sus valores como defecto.
-func configPathFromArgs() string {
+// configPathFromArgs hace un pre-parseo mínimo de -config/--config (el paquete
+// flag acepta ambas grafías) para cargar el archivo antes de definir el resto
+// de flags con sus valores como defecto.
+func configPathFromArgs(args []string) string {
 	path := config.DefaultPath()
-	for i, a := range os.Args[1:] {
-		if a == "-config" && i+1 < len(os.Args)-1 {
-			return os.Args[i+2]
+	for i, a := range args {
+		if (a == "-config" || a == "--config") && i+1 < len(args) {
+			return args[i+1]
 		}
-		if strings.HasPrefix(a, "-config=") {
-			return strings.TrimPrefix(a, "-config=")
+		for _, prefix := range []string{"-config=", "--config="} {
+			if strings.HasPrefix(a, prefix) {
+				return strings.TrimPrefix(a, prefix)
+			}
 		}
 	}
 	return path
@@ -51,7 +54,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	cfgPath := configPathFromArgs()
+	cfgPath := configPathFromArgs(os.Args[1:])
 	cfg, cfgErr := config.Load(cfgPath)
 	if cfgErr != nil {
 		log.Fatalf("configuración: %v", cfgErr)
@@ -130,6 +133,9 @@ func main() {
 		go upload.Run(ctx, *clipsDir, up, func(path string, err error) {
 			if err != nil {
 				log.Printf("subida pendiente %s: %v (reintenta en 1 min)", filepath.Base(path), err)
+				return
+			}
+			if *noFeedback {
 				return
 			}
 			actx, cancel := context.WithTimeout(ctx, 10*time.Second)

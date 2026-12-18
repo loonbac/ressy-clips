@@ -29,6 +29,18 @@ func contains(s, sub string) bool {
 	return false
 }
 
+func TestConfigPathFromArgsDoubleDash(t *testing.T) {
+	if got := configPathFromArgs([]string{"--config", "/tmp/x.json"}); got != "/tmp/x.json" {
+		t.Fatalf("--config separado: %q", got)
+	}
+	if got := configPathFromArgs([]string{"--config=/tmp/y.json"}); got != "/tmp/y.json" {
+		t.Fatalf("--config=: %q", got)
+	}
+	if got := configPathFromArgs([]string{"-config", "/tmp/z.json"}); got != "/tmp/z.json" {
+		t.Fatalf("-config: %q", got)
+	}
+}
+
 func TestRemoteExistsAndAppend(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rclone.conf")
 	if remoteExists(path, "drive") {

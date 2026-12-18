@@ -17,7 +17,7 @@ import (
 // login en el navegador que abre rclone). Idempotente: si el remoto ya existe,
 // solo fija drive_remote en la configuración.
 func runDriveConnect(ctx context.Context) int {
-	cfgPath := configPathFromArgs()
+	cfgPath := configPathFromArgs(os.Args[1:])
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "configuración: %v\n", err)
