@@ -26,6 +26,31 @@ func TestDaemonArgsCarriesConfig(t *testing.T) {
 	}
 }
 
+func TestTUIRemoteCycleAndFolderEdit(t *testing.T) {
+	m := initialModel(config.Defaults(), "/tmp/c.json", "/bin/ressy-clips")
+	m.remotes = []string{"drive", "local"}
+	m.idx = fieldDriveRemote
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if m.cfg.DriveRemote != "drive" {
+		t.Fatalf("remoto = %q, quiero drive", m.cfg.DriveRemote)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if m.cfg.DriveRemote != "local" {
+		t.Fatalf("remoto = %q, quiero local", m.cfg.DriveRemote)
+	}
+	m.cfg.DrivePath = "micarpet"
+	m.idx = fieldDriveFolder
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.editing {
+		t.Fatal("Enter en carpeta debe abrir edición")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.cfg.DrivePath != "micarpeta" {
+		t.Fatalf("carpeta = %q, quiero micarpeta", m.cfg.DrivePath)
+	}
+}
+
 func TestTUIAdjustRetentionAndToggle(t *testing.T) {
 	m := initialModel(config.Defaults(), "/tmp/c.json", "/bin/ressy-clips")
 	before := m.cfg.RetentionMinutes

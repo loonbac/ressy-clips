@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -41,7 +42,7 @@ type logMsg struct {
 	text string
 	gen  int
 }
-type driveDoneMsg struct{ err error }
+type remotesMsg struct{ list []string }
 
 type tuiModel struct {
 	cfg      config.Config
@@ -58,6 +59,9 @@ type tuiModel struct {
 	childDone chan error
 	running  bool
 	generation int
+	remotes  []string
+	editing  bool
+	editBuf  string
 }
 
 func initialModel(cfg config.Config, cfgPath, selfPath string) *tuiModel {
@@ -66,7 +70,27 @@ func initialModel(cfg config.Config, cfgPath, selfPath string) *tuiModel {
 
 func (m *tuiModel) Init() tea.Cmd {
 	m.startChild()
-	return m.waitLog()
+	return tea.Batch(m.waitLog(), m.fetchRemotes())
+}
+
+// fetchRemotes lista los remotos rclone que el usuario configuró fuera del
+// programa (p. ej. con `rclone config`): la TUI solo elige entre ellos.
+func (m *tuiModel) fetchRemotes() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, m.cfg.RcloneBin, "listremotes").Output()
+		if err != nil {
+			return remotesMsg{nil}
+		}
+		var list []string
+		for _, line := range strings.Split(string(out), "\n") {
+			if name := strings.TrimSuffix(strings.TrimSpace(line), ":"); name != "" {
+				list = append(list, name)
+			}
+		}
+		return remotesMsg{list}
+	}
 }
 
 func (m *tuiModel) waitLog() tea.Cmd {
@@ -148,7 +172,8 @@ func (m *tuiModel) restartChild() {
 }
 
 const (
-	fieldDrive = iota
+	fieldDriveRemote = iota
+	fieldDriveFolder
 	fieldRetention
 	fieldDefaultClip
 	fieldVoice
@@ -165,9 +190,9 @@ func toggle(b bool) string {
 
 func (m *tuiModel) driveState() string {
 	if m.cfg.DriveRemote == "" {
-		return "sin conectar"
+		return "sin configurar (local)"
 	}
-	return "conectado (" + m.cfg.DriveRemote + ":" + m.cfg.DrivePath + ")"
+	return m.cfg.DriveRemote + ":" + m.cfg.DrivePath
 }
 
 func (m *tuiModel) modelState() string {
@@ -183,8 +208,16 @@ func (m *tuiModel) modelState() string {
 
 func (m *tuiModel) fieldValue(i int) string {
 	switch i {
-	case fieldDrive:
-		return m.driveState()
+	case fieldDriveRemote:
+		if m.cfg.DriveRemote == "" {
+			return "sin configurar (local)"
+		}
+		return m.cfg.DriveRemote
+	case fieldDriveFolder:
+		if m.editing && m.idx == fieldDriveFolder {
+			return m.editBuf + "▌"
+		}
+		return m.cfg.DrivePath
 	case fieldRetention:
 		return fmt.Sprintf("%d min", m.cfg.RetentionMinutes)
 	case fieldDefaultClip:
@@ -199,7 +232,8 @@ func (m *tuiModel) fieldValue(i int) string {
 
 func fieldLabel(i int) string {
 	return []string{
-		"Google Drive (Enter para conectar)",
+		"Remoto Drive (←→ elegir)",
+		"Carpeta en Drive (Enter para escribir)",
 		"Retención de captura",
 		"Clip por defecto",
 		"Voz activada",
@@ -209,6 +243,15 @@ func fieldLabel(i int) string {
 
 func (m *tuiModel) adjust(delta int) {
 	switch m.idx {
+	case fieldDriveRemote:
+		options := append([]string{""}, m.remotes...)
+		at := 0
+		for i, name := range options {
+			if name == m.cfg.DriveRemote {
+				at = i
+			}
+		}
+		m.cfg.DriveRemote = options[(at+delta+len(options))%len(options)]
 	case fieldRetention:
 		m.cfg.RetentionMinutes = clamp(m.cfg.RetentionMinutes+delta, 1, 120)
 	case fieldDefaultClip:
@@ -251,16 +294,32 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.mu.Unlock()
 		return m, m.waitLog()
-	case driveDoneMsg:
-		if loaded, err := config.Load(m.cfgPath); err == nil {
-			m.cfg = loaded
-		}
-		if msg.err != nil {
-			m.status = "Drive: " + msg.err.Error()
-		} else {
-			m.status = "Drive conectado · s para aplicar"
-		}
+	case remotesMsg:
+		m.remotes = msg.list
 	case tea.KeyMsg:
+		if m.editing {
+			switch msg.String() {
+			case "ctrl+c":
+				m.stopChild()
+				return m, tea.Quit
+			case "enter":
+				m.cfg.DrivePath = m.editBuf
+				m.editing = false
+				m.status = "carpeta Drive: " + m.cfg.DrivePath + " · s para aplicar"
+			case "esc":
+				m.editing = false
+			case "backspace":
+				r := []rune(m.editBuf)
+				if len(r) > 0 {
+					m.editBuf = string(r[:len(r)-1])
+				}
+			default:
+				if msg.Type == tea.KeyRunes {
+					m.editBuf += string(msg.Runes)
+				}
+			}
+			return m, nil
+		}
 		switch msg.String() {
 		case "q", "ctrl+c":
 			m.stopChild()
@@ -274,12 +333,9 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "right", "l":
 			m.adjust(1)
 		case "enter":
-			if m.idx == fieldDrive {
-				if m.cfg.DriveRemote == "" {
-					cmd := exec.Command(m.selfPath, "drive", "connect")
-					return m, tea.ExecProcess(cmd, func(err error) tea.Msg { return driveDoneMsg{err} })
-				}
-				m.status = "Drive ya conectado"
+			if m.idx == fieldDriveFolder {
+				m.editing = true
+				m.editBuf = m.cfg.DrivePath
 			} else {
 				m.adjust(1)
 			}
@@ -333,7 +389,7 @@ func (m *tuiModel) View() string {
 	}
 	m.mu.Unlock()
 	fmt.Fprintf(&b, "\n%s\n", m.status)
-	b.WriteString(tuiDim.Render("↑↓ navegar · ←→ ajustar · Enter conectar Drive · s guardar y aplicar · q salir") + "\n")
+	b.WriteString(tuiDim.Render("↑↓ navegar · ←→ ajustar/elegir remoto · Enter escribir carpeta · s guardar y aplicar · q salir") + "\n")
 	return b.String()
 }
 

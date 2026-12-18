@@ -25,23 +25,24 @@ Daemon sin UI que graba la pantalla a **1080p60** en continuo (segmentos NVENC c
    CGO_ENABLED=0 go build -o ressy-clips ./cmd/ressy-clips
    ```
 
-3. **Conectar Google Drive** (una sola vez; abre tu navegador para el login y deja todo guardado):
+3. **Subida a Drive (opcional, manual)**: el programa no se conecta directamente a Google. Si quieres los clips en Drive, configura rclone tú mismo una vez (fuera del programa):
 
    ```sh
-   nix shell nixpkgs#rclone -c ./ressy-clips drive connect
+   nix shell nixpkgs#rclone -c rclone config   # crea un remoto, p. ej. "drive", y completa el login en el navegador
    ```
 
-   A partir de ahí los clips se suben solos a tu Drive (`ressy-clips/`) y el archivo local se borra tras verificarse la subida. Sin conectar Drive, los clips quedan en `~/Videos/Ressy-Clips/`.
+   Después elige ese remoto y la carpeta destino en la TUI (paso 5). Cada clip se sube con rclone y el local se borra tras verificarse; sin remoto configurado, los clips quedan en `~/Videos/Ressy-Clips/`.
 
 4. **Correr** (todo se autodetecta: salida landscape, fuentes pulse y modelo de whisper, que se descarga solo si falta):
 
    ```sh
    nix shell nixpkgs#wf-recorder nixpkgs#whisper-cpp nixpkgs#rclone -c ./ressy-clips
+   # (rclone solo hace falta si configuraste un remoto Drive en el paso 3)
    ```
 
    Los segmentos se podan solos tras 5 min. `-no-feedback` apaga notificación y sonido; `-h` lista los flags avanzados.
 
-5. **TUI de configuración** (`./ressy-clips tui`): tablero mínimo con el estado (daemon, Drive, modelo), conexión a Drive con Enter, y los ajustes esenciales (retención, duración por defecto, voz, avisos). `s` guarda y aplica reiniciando el daemon.
+5. **TUI de configuración** (`./ressy-clips tui`): tablero mínimo con el estado (daemon, Drive, modelo), elección de remoto/carpeta de Drive, y los ajustes esenciales (retención, duración por defecto, voz, avisos). `s` guarda y aplica reiniciando el daemon.
 
 ## Backend eficiente: kmsgrab evaluado y descartado en esta GPU
 
