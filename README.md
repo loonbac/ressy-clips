@@ -34,22 +34,16 @@ Daemon sin UI que graba la pantalla a **1080p60** en continuo (segmentos NVENC c
 
    Los clips quedan en `~/Videos/ressy-clips/`; los segmentos se podan solos tras 5 min. `-no-feedback` apaga notificación y sonido; `-h` lista el resto de flags (fps, bitrate, retención, fuentes de audio).
 
-## Backend eficiente: kmsgrab cero-copia
+## Backend eficiente: kmsgrab evaluado y descartado en esta GPU
 
-Con `-backend kmsgrab` ffmpeg captura el DRM y lo pasa a CUDA sin copiar por CPU (NVENC directo), sin wf-recorder de por medio. Requiere la capability `CAP_SYS_ADMIN` en el binario de ffmpeg (kmsgrab no puede obtener handles del framebuffer sin ella). Una sola vez, con tu contraseña:
+La ruta cero-copia (`kmsgrab` → `hwmap` a CUDA → NVENC, sin wf-recorder) se probó en la RTX 3060 con el driver propietario de NVIDIA: el import DRM→CUDA devuelve ENOSYS con este ffmpeg/driver, y la variante con copia por RAM (`hwdownload` → `hwupload_cuda`) graba a ~9 fps (el readback síncrono es el cuello). Inaceptable para 1080p60, así que el backend por defecto sigue siendo wf-recorder, que sí entrega 60 fps reales (~21 % de un núcleo y ~460 MB RSS en escritorio). En hardware con VAAPI (Intel/AMD) kmsgrab puede ser viable; aquí no.
+
+Para referencia, la capability que kmsgrab exige (concedida a una copia de ffmpeg) se aplica una sola vez con tu contraseña:
 
 ```sh
 cp -L "$(which ffmpeg)" ~/.local/bin/ffmpeg-kmsgrab
 sudo setcap cap_sys_admin+ep ~/.local/bin/ffmpeg-kmsgrab
-getcap ~/.local/bin/ffmpeg-kmsgrab   # debe listar cap_sys_admin+ep
-```
-
-Y se corre con:
-
-```sh
-nix shell nixpkgs#whisper-cpp -c ./ressy-clips -backend kmsgrab \
-  -ffmpeg-bin ~/.local/bin/ffmpeg-kmsgrab -dri-device /dev/dri/card1 \
-  -whisper-model ~/.local/share/ressy-clips/models/ggml-base-q5_1.bin
+getcap ~/.local/bin/ffmpeg-kmsgrab   # cap_sys_admin=ep
 ```
 
 ## Notas
