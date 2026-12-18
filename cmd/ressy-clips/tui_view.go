@@ -33,29 +33,27 @@ func (m *tuiModel) View() string {
 	if w < 60 {
 		w = 80
 	}
-	var b strings.Builder
-
-	// Header: marca a la izquierda, contexto a la derecha (estilo Grok).
-	left := grokAccent.Render("● ") + grokText.Bold(true).Render("ressy-clips")
-	right := grokDim.Render(fmt.Sprintf("1080p60 · retención %d min", m.cfg.RetentionMinutes))
-	gap := w - lipgloss.Width(left) - lipgloss.Width(right)
-	if gap < 2 {
-		gap = 2
-	}
-	b.WriteString(left + strings.Repeat(" ", gap) + right + "\n")
-
-	// Estado animado: spinner braille mientras el daemon corre.
-	state := grokDim.Render("detenido")
-	if m.running {
-		state = grokAccent.Render(spinnerFrames[m.frame%len(spinnerFrames)]) + " " + grokText.Render("daemon corriendo")
-	}
-	fmt.Fprintf(&b, "%s  %s  %s\n\n", state, grokDim.Render("clips: "+m.cfg.ClipsDir), grokDim.Render("whisper: "+m.modelState()))
-
-	// Panel de ajustes.
 	inner := w - 6
 	if inner < 30 {
 		inner = 30
 	}
+	box := func(content string) string { return grokPanel.Render(content) }
+
+	// Recuadro 1: marca, contexto y estado animado.
+	left := grokAccent.Render("● ") + grokText.Bold(true).Render("ressy-clips")
+	right := grokDim.Render(fmt.Sprintf("1080p60 · retención %d min", m.cfg.RetentionMinutes))
+	gap := inner - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 2 {
+		gap = 2
+	}
+	state := grokDim.Render("detenido")
+	if m.running {
+		state = grokAccent.Render(spinnerFrames[m.frame%len(spinnerFrames)]) + " " + grokText.Render("daemon corriendo")
+	}
+	statusLine := state + grokDim.Render("  clips: "+truncate(m.cfg.ClipsDir, 34)+"  whisper: "+m.modelState())
+	header := box(padRight(left+strings.Repeat(" ", gap)+right, inner) + "\n" + padRight(statusLine, inner))
+
+	// Recuadro 2: ajustes.
 	var rows []string
 	for i := 0; i < fieldCount; i++ {
 		label := fieldLabel(i)
@@ -67,30 +65,32 @@ func (m *tuiModel) View() string {
 			rows = append(rows, padRight(grokDim.Render("  "+label+": ")+grokText.Render(value), inner))
 		}
 	}
-	b.WriteString(grokPanel.Render(strings.Join(rows, "\n")) + "\n\n")
+	settings := box(strings.Join(rows, "\n"))
 
-	// Registro reciente del daemon (scrollback breve, como el de Grok).
-	b.WriteString(grokDim.Render("REGISTRO") + "\n")
+	// Recuadro 3: registro reciente del daemon.
 	m.mu.Lock()
 	logs := append([]string(nil), m.logs...)
 	m.mu.Unlock()
+	var logLines []string
+	logLines = append(logLines, grokDim.Render("REGISTRO"))
 	if len(logs) == 0 {
-		b.WriteString(grokDim.Render("  (sin líneas todavía)") + "\n")
+		logLines = append(logLines, grokDim.Render("  (sin líneas todavía)"))
 	}
 	for _, line := range logs[max(0, len(logs)-4):] {
-		b.WriteString(grokDim.Render("  "+truncate(line, w-2)) + "\n")
+		logLines = append(logLines, grokDim.Render("  "+truncate(line, inner)))
 	}
-	b.WriteString("\n" + grokText.Render(m.status) + "\n")
+	registro := box(strings.Join(logLines, "\n"))
 
-	// Footer: atajos a la izquierda, contexto a la derecha.
-	keys := grokDim.Render("↑↓ navegar · ←→ ajustar · Enter editar · s guardar y aplicar · q salir")
+	// Recuadro 4: estado + atajos.
+	keys := grokDim.Render("↑↓ navegar · ←→ ajustar · Enter editar · s aplicar · q salir")
 	ctx := grokDim.Render("ressy-clips · 1080p60")
-	gap = w - lipgloss.Width(keys) - lipgloss.Width(ctx)
+	gap = inner - lipgloss.Width(keys) - lipgloss.Width(ctx)
 	if gap < 2 {
 		gap = 2
 	}
-	b.WriteString(keys + strings.Repeat(" ", gap) + ctx + "\n")
-	return b.String()
+	footer := box(padRight(grokText.Render(m.status), inner) + "\n" + keys + strings.Repeat(" ", gap) + ctx)
+
+	return header + "\n" + settings + "\n" + registro + "\n" + footer + "\n"
 }
 
 func truncate(s string, n int) string {
