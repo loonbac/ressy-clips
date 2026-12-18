@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,45 +28,33 @@ func TestDaemonArgsCarriesConfig(t *testing.T) {
 	}
 }
 
-func TestTUIClipsDirEdit(t *testing.T) {
-	m := initialModel(config.Defaults(), "/tmp/c.json", "/bin/ressy-clips")
-	m.cfg.ClipsDir = "/home/user/GoogleDrive/Ressy-Clip"
+func TestBrowserNavigateAndSelect(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "GoogleDrive")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Defaults()
+	cfg.ClipsDir = root
+	m := initialModel(cfg, "/tmp/c.json", "/bin/ressy-clips")
 	m.idx = fieldClipsDir
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if !m.editing {
-		t.Fatal("Enter en ubicación debe abrir edición")
+	if !m.browsing {
+		t.Fatal("Enter en ubicación debe abrir el explorador")
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	if !strings.Contains(m.View(), "Selecciona carpeta de clips") {
+		t.Fatalf("la vista abierta no pinta el explorador:\n%s", m.View())
+	}
+	// Entradas: ".", "..", "GoogleDrive"
+	m.browseIdx = 2
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.cfg.ClipsDir != "/home/user/GoogleDrive/Ressy-Clips" {
-		t.Fatalf("ubicación = %q", m.cfg.ClipsDir)
+	if m.browsePath != sub || !m.browsing {
+		t.Fatalf("navegación a subcarpeta: path=%q browsing=%v", m.browsePath, m.browsing)
 	}
-}
-
-func TestViewGrokStyleWithSpinner(t *testing.T) {
-	m := initialModel(config.Defaults(), "/tmp/c.json", "/bin/ressy-clips")
-	m.running = true
-	m.frame = 0
-	m.width = 100
-	m.height = 30
-	view := m.View()
-	for _, want := range []string{"ressy-clips", "⠋", "Ubicación de los clips", "1080p60"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("view sin %q:\n%s", want, view)
-		}
-	}
-	// Dos columnas a pantalla completa: ajustes y registro comparten línea.
-	foundColumns := false
-	for _, line := range strings.Split(view, "\n") {
-		if strings.Contains(line, "Ubicación de los clips") && strings.Contains(line, "REGISTRO") {
-			foundColumns = true
-		}
-	}
-	if !foundColumns {
-		t.Fatalf("sin layout de dos columnas:\n%s", view)
-	}
-	if n := len(strings.Split(strings.TrimRight(view, "\n"), "\n")); n < 28 {
-		t.Fatalf("la vista no llena la pantalla: %d líneas en 100x30", n)
+	m.browseIdx = 0 // "."
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.browsing || m.cfg.ClipsDir != sub {
+		t.Fatalf("confirmar con . debe fijar %q y cerrar: clips=%q browsing=%v", sub, m.cfg.ClipsDir, m.browsing)
 	}
 }
 

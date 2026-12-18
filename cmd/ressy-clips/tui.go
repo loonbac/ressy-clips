@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,16 +53,18 @@ type tuiModel struct {
 	width    int
 	height   int
 
-	mu       sync.Mutex
-	logs     []string
-	logsCh   chan logMsg
-	child    *exec.Cmd
-	childDone chan error
-	running  bool
-	generation int
-	frame    int
-	editing  bool
-	editBuf  string
+	mu            sync.Mutex
+	logs          []string
+	logsCh        chan logMsg
+	child         *exec.Cmd
+	childDone     chan error
+	running       bool
+	generation    int
+	frame         int
+	browsing      bool
+	browsePath    string
+	browseEntries []string
+	browseIdx     int
 }
 
 func initialModel(cfg config.Config, cfgPath, selfPath string) *tuiModel {
@@ -185,19 +189,9 @@ func (m *tuiModel) modelState() string {
 	return "auto-descarga"
 }
 
-func (m *tuiModel) editCursor() string {
-	if m.frame%2 == 0 {
-		return "▌"
-	}
-	return " "
-}
-
 func (m *tuiModel) fieldValue(i int) string {
 	switch i {
 	case fieldClipsDir:
-		if m.editing && m.idx == fieldClipsDir {
-			return m.editBuf + m.editCursor()
-		}
 		return m.cfg.ClipsDir
 	case fieldRetention:
 		return fmt.Sprintf("%d min", m.cfg.RetentionMinutes)
@@ -213,7 +207,7 @@ func (m *tuiModel) fieldValue(i int) string {
 
 func fieldLabel(i int) string {
 	return []string{
-		"Ubicación de los clips (Enter para escribir)",
+		"Ubicación de los clips (Enter para explorar)",
 		"Retención de captura",
 		"Clip por defecto",
 		"Voz activada",
@@ -270,30 +264,8 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.mu.Unlock()
 		return m, m.waitLog()
 	case tea.KeyMsg:
-		if m.editing {
-			switch msg.String() {
-			case "ctrl+c":
-				m.stopChild()
-				return m, tea.Quit
-			case "enter":
-				if strings.TrimSpace(m.editBuf) != "" {
-					m.cfg.ClipsDir = config.ExpandHome(m.editBuf)
-				}
-				m.editing = false
-				m.status = "ubicación de clips: " + m.cfg.ClipsDir + " · s para aplicar"
-			case "esc":
-				m.editing = false
-			case "backspace":
-				r := []rune(m.editBuf)
-				if len(r) > 0 {
-					m.editBuf = string(r[:len(r)-1])
-				}
-			default:
-				if msg.Type == tea.KeyRunes {
-					m.editBuf += string(msg.Runes)
-				}
-			}
-			return m, nil
+		if m.browsing {
+			return m.handleBrowseKey(msg)
 		}
 		switch msg.String() {
 		case "q", "ctrl+c":
@@ -309,8 +281,7 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.adjust(1)
 		case "enter":
 			if m.idx == fieldClipsDir {
-				m.editing = true
-				m.editBuf = m.cfg.ClipsDir
+				m.openBrowser()
 			} else {
 				m.adjust(1)
 			}
@@ -328,12 +299,169 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 var (
-	tuiTitle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
-	tuiDim     = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
-	tuiCursor  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
-	tuiOK      = lipgloss.NewStyle().Foreground(lipgloss.Color("82"))
-	tuiWarn    = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
+	tuiTitle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
+	tuiDim    = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
+	tuiCursor = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
+	tuiOK     = lipgloss.NewStyle().Foreground(lipgloss.Color("82"))
+	tuiWarn   = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
 )
+
+// listDirs devuelve las entradas navegables de un directorio: "." (usar esta
+// carpeta), ".." (subir) y los subdirectorios en orden alfabético.
+func listDirs(path string) ([]string, error) {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return nil, err
+	}
+	names := []string{"."}
+	if filepath.Dir(path) != path {
+		names = append(names, "..")
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names[1:])
+	// "." y ".." quedan primero: reordenar solo los nombres reales ya aplicado.
+	return names, nil
+}
+
+func (m *tuiModel) openBrowser() {
+	start := m.cfg.ClipsDir
+	if info, err := os.Stat(start); err != nil || !info.IsDir() {
+		home, _ := os.UserHomeDir()
+		start = home
+	}
+	if abs, err := filepath.Abs(start); err == nil {
+		start = abs
+	}
+	entries, err := listDirs(start)
+	if err != nil {
+		m.status = "no se pudo abrir " + start + ": " + err.Error()
+		return
+	}
+	m.browsePath = start
+	m.browseEntries = entries
+	m.browseIdx = 0
+	m.browsing = true
+}
+
+func (m *tuiModel) reloadBrowse() {
+	entries, err := listDirs(m.browsePath)
+	if err != nil {
+		m.status = "no se pudo abrir " + m.browsePath + ": " + err.Error()
+		return
+	}
+	m.browseEntries = entries
+	m.browseIdx = 0
+}
+
+func (m *tuiModel) confirmBrowse() {
+	m.cfg.ClipsDir = m.browsePath
+	m.browsing = false
+	m.status = "ubicación de clips: " + m.cfg.ClipsDir + " · s para aplicar"
+}
+
+func (m *tuiModel) handleBrowseKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c":
+		m.stopChild()
+		return m, tea.Quit
+	case "esc":
+		m.browsing = false
+	case "up", "k":
+		if m.browseIdx > 0 {
+			m.browseIdx--
+		}
+	case "down", "j":
+		if m.browseIdx < len(m.browseEntries)-1 {
+			m.browseIdx++
+		}
+	case "s":
+		m.confirmBrowse()
+	case "enter":
+		if m.browseIdx >= len(m.browseEntries) {
+			return m, nil
+		}
+		entry := m.browseEntries[m.browseIdx]
+		switch entry {
+		case ".":
+			m.confirmBrowse()
+		case "..":
+			m.browsePath = filepath.Dir(m.browsePath)
+			m.reloadBrowse()
+		default:
+			m.browsePath = filepath.Join(m.browsePath, entry)
+			m.reloadBrowse()
+		}
+	}
+	return m, nil
+}
+
+func (m *tuiModel) browserView(w int) string {
+	boxW := w - 8
+	if boxW > 72 {
+		boxW = 72
+	}
+	if boxW < 30 {
+		boxW = 30
+	}
+	inner := boxW - 4
+	var lines []string
+	lines = append(lines, grokText.Bold(true).Render("Selecciona carpeta de clips"))
+	lines = append(lines, grokDim.Render(truncate(m.browsePath, inner)))
+	lines = append(lines, "")
+	start := 0
+	if m.browseIdx > 6 {
+		start = m.browseIdx - 6
+	}
+	end := start + 10
+	if end > len(m.browseEntries) {
+		end = len(m.browseEntries)
+	}
+	for i := start; i < end; i++ {
+		name := m.browseEntries[i]
+		label := name + "/"
+		if name == "." {
+			label = "· usar esta carpeta"
+		}
+		if name == ".." {
+			label = "· subir un nivel"
+		}
+		if i == m.browseIdx {
+			lines = append(lines, grokSelected.Render(padRight("› "+label, inner)))
+		} else {
+			lines = append(lines, padRight("  "+label, inner))
+		}
+	}
+	for len(lines) < 13 {
+		lines = append(lines, "")
+	}
+	lines = append(lines, grokDim.Render("↑↓ navegar · Enter abrir carpeta · s usar esta carpeta · Esc cancelar"))
+	return grokPanel.Render(strings.Join(lines, "\n"))
+}
+
+// overlayCenter pinta el modal centrado sobre la vista base, tapando las
+// líneas centrales que quedan detrás de su recuadro.
+func overlayCenter(base, modal string, w int) string {
+	baseLines := strings.Split(base, "\n")
+	modalLines := strings.Split(modal, "\n")
+	start := (len(baseLines) - len(modalLines)) / 2
+	if start < 0 {
+		start = 0
+	}
+	for i, ml := range modalLines {
+		if start+i < len(baseLines) {
+			pad := (w - lipgloss.Width(ml)) / 2
+			if pad < 0 {
+				pad = 0
+			}
+			baseLines[start+i] = strings.Repeat(" ", pad) + ml
+		}
+	}
+	return strings.Join(baseLines, "\n")
+}
 
 func runTUI() int {
 	cfgPath := configPathFromArgs(os.Args[1:])

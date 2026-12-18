@@ -91,6 +91,12 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 			// cuando el usuario dejó de hablar y no al llegar el texto.
 			end := time.Now()
 			go func(samples []int16, end time.Time) {
+				if isTonal(samples) {
+					// Tarareo/canto sin palabras: ni se transcribe (con prompt,
+					// whisper alucinaba «Ressy, clipea un minuto» sobre la melodía).
+					log.Printf("descartado: tono sostenido (tarareo/música), no es voz")
+					return
+				}
 				normalizeUtterance(samples) // nivel parejo lejos/cerca del micrófono, sin recortar
 				text, err := tr.Transcribe(ctx, samples, DefaultSampleRate)
 				if err != nil {
