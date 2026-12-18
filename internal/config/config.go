@@ -35,9 +35,6 @@ type Config struct {
 	WhisperLang         string `json:"whisper_lang"`
 	NoVoice             bool   `json:"no_voice"`
 	NoFeedback          bool   `json:"no_feedback"`
-	DriveRemote         string `json:"drive_remote"` // remoto rclone; vacío = clips locales
-	DrivePath           string `json:"drive_path"`
-	RcloneBin           string `json:"rclone_bin"`
 }
 
 func homeDir() string {
@@ -65,8 +62,6 @@ func Defaults() Config {
 		DefaultClipSeconds: 30,
 		WhisperBin:         "whisper-cli",
 		WhisperLang:        "es",
-		DrivePath:          "ressy-clips",
-		RcloneBin:          "rclone",
 		ClipsDir:           filepath.Join(homeDir(), "Videos", "Ressy-Clips"),
 		SegmentsDir:        filepath.Join(os.TempDir(), "ressy-clips", "segments"),
 	}

@@ -11,8 +11,7 @@ func TestRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "config.json")
 	cfg := Defaults()
 	cfg.Framerate = 60
-	cfg.DriveRemote = "drive"
-	cfg.DrivePath = "clips"
+	cfg.ClipsDir = "/mnt/drive/Ressy-Clips"
 	if err := cfg.Save(path); err != nil {
 		t.Fatal(err)
 	}
@@ -20,7 +19,7 @@ func TestRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.DriveRemote != "drive" || got.DrivePath != "clips" || got.Framerate != 60 {
+	if got.ClipsDir != "/mnt/drive/Ressy-Clips" || got.Framerate != 60 {
 		t.Fatalf("round trip distinto: %+v", got)
 	}
 	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {

@@ -25,24 +25,17 @@ Daemon sin UI que graba la pantalla a **1080p60** en continuo (segmentos NVENC c
    CGO_ENABLED=0 go build -o ressy-clips ./cmd/ressy-clips
    ```
 
-3. **Subida a Drive (opcional, manual)**: el programa no se conecta directamente a Google. Si quieres los clips en Drive, configura rclone tú mismo una vez (fuera del programa):
-
-   ```sh
-   nix shell nixpkgs#rclone -c rclone config   # crea un remoto, p. ej. "drive", y completa el login en el navegador
-   ```
-
-   Después elige ese remoto y la carpeta destino en la TUI (paso 5). Cada clip se sube con rclone y el local se borra tras verificarse; sin remoto configurado, los clips quedan en `~/Videos/Ressy-Clips/`.
+3. **Google Drive (opcional, manual y fuera del programa)**: el programa no se conecta directamente a Google ni trae rclone como dependencia. Si quieres los clips en Drive, monta tu carpeta con rclone en una terminal aparte (tú haces el login una vez con `rclone config`) y luego, en la TUI (paso 5), apunta la **ubicación de los clips** a una carpeta dentro de ese montaje, p. ej. `~/GoogleDrive/Ressy-Clips`. Los clips se escriben directamente ahí; sin montaje, quedan en `~/Videos/Ressy-Clips/`.
 
 4. **Correr** (todo se autodetecta: salida landscape, fuentes pulse y modelo de whisper, que se descarga solo si falta):
 
    ```sh
-   nix shell nixpkgs#wf-recorder nixpkgs#whisper-cpp nixpkgs#rclone -c ./ressy-clips
-   # (rclone solo hace falta si configuraste un remoto Drive en el paso 3)
+   nix shell nixpkgs#wf-recorder nixpkgs#whisper-cpp -c ./ressy-clips
    ```
 
    Los segmentos se podan solos tras 5 min. `-no-feedback` apaga notificación y sonido; `-h` lista los flags avanzados.
 
-5. **TUI de configuración** (`./ressy-clips tui`): tablero mínimo con el estado (daemon, Drive, modelo), elección de remoto/carpeta de Drive, y los ajustes esenciales (retención, duración por defecto, voz, avisos). `s` guarda y aplica reiniciando el daemon.
+5. **TUI de configuración** (`./ressy-clips tui`): tablero mínimo con el estado (daemon, clips, modelo), la ubicación de los clips (incluida una carpeta dentro de tu montaje de Drive) y los ajustes esenciales (retención, duración por defecto, voz, avisos). `s` guarda y aplica reiniciando el daemon.
 
 ## Backend eficiente: kmsgrab evaluado y descartado en esta GPU
 

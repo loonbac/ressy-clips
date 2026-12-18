@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -27,8 +26,7 @@ func daemonArgs(cfg config.Config, cfgPath string) []string {
 		"-segment-seconds", strconv.Itoa(cfg.SegmentSeconds),
 		"-framerate", strconv.Itoa(cfg.Framerate), "-bitrate-mbps", strconv.Itoa(cfg.BitrateMbps),
 		"-max-clip-seconds", strconv.Itoa(cfg.MaxClipSeconds), "-default-clip-seconds", strconv.Itoa(cfg.DefaultClipSeconds),
-		"-whisper-bin", cfg.WhisperBin, "-whisper-model", cfg.WhisperModel,
-		"-drive-remote", cfg.DriveRemote, "-drive-path", cfg.DrivePath, "-rclone-bin", cfg.RcloneBin}
+		"-whisper-bin", cfg.WhisperBin, "-whisper-model", cfg.WhisperModel}
 	if cfg.NoVoice {
 		args = append(args, "-no-voice")
 	}
@@ -42,8 +40,6 @@ type logMsg struct {
 	text string
 	gen  int
 }
-type remotesMsg struct{ list []string }
-
 type tuiModel struct {
 	cfg      config.Config
 	cfgPath  string
@@ -59,7 +55,6 @@ type tuiModel struct {
 	childDone chan error
 	running  bool
 	generation int
-	remotes  []string
 	editing  bool
 	editBuf  string
 }
@@ -70,27 +65,7 @@ func initialModel(cfg config.Config, cfgPath, selfPath string) *tuiModel {
 
 func (m *tuiModel) Init() tea.Cmd {
 	m.startChild()
-	return tea.Batch(m.waitLog(), m.fetchRemotes())
-}
-
-// fetchRemotes lista los remotos rclone que el usuario configuró fuera del
-// programa (p. ej. con `rclone config`): la TUI solo elige entre ellos.
-func (m *tuiModel) fetchRemotes() tea.Cmd {
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		out, err := exec.CommandContext(ctx, m.cfg.RcloneBin, "listremotes").Output()
-		if err != nil {
-			return remotesMsg{nil}
-		}
-		var list []string
-		for _, line := range strings.Split(string(out), "\n") {
-			if name := strings.TrimSuffix(strings.TrimSpace(line), ":"); name != "" {
-				list = append(list, name)
-			}
-		}
-		return remotesMsg{list}
-	}
+	return m.waitLog()
 }
 
 func (m *tuiModel) waitLog() tea.Cmd {
@@ -172,8 +147,7 @@ func (m *tuiModel) restartChild() {
 }
 
 const (
-	fieldDriveRemote = iota
-	fieldDriveFolder
+	fieldClipsDir = iota
 	fieldRetention
 	fieldDefaultClip
 	fieldVoice
@@ -188,11 +162,8 @@ func toggle(b bool) string {
 	return "no"
 }
 
-func (m *tuiModel) driveState() string {
-	if m.cfg.DriveRemote == "" {
-		return "sin configurar (local)"
-	}
-	return m.cfg.DriveRemote + ":" + m.cfg.DrivePath
+func (m *tuiModel) clipsState() string {
+	return m.cfg.ClipsDir
 }
 
 func (m *tuiModel) modelState() string {
@@ -208,16 +179,11 @@ func (m *tuiModel) modelState() string {
 
 func (m *tuiModel) fieldValue(i int) string {
 	switch i {
-	case fieldDriveRemote:
-		if m.cfg.DriveRemote == "" {
-			return "sin configurar (local)"
-		}
-		return m.cfg.DriveRemote
-	case fieldDriveFolder:
-		if m.editing && m.idx == fieldDriveFolder {
+	case fieldClipsDir:
+		if m.editing && m.idx == fieldClipsDir {
 			return m.editBuf + "▌"
 		}
-		return m.cfg.DrivePath
+		return m.cfg.ClipsDir
 	case fieldRetention:
 		return fmt.Sprintf("%d min", m.cfg.RetentionMinutes)
 	case fieldDefaultClip:
@@ -232,8 +198,7 @@ func (m *tuiModel) fieldValue(i int) string {
 
 func fieldLabel(i int) string {
 	return []string{
-		"Remoto Drive (←→ elegir)",
-		"Carpeta en Drive (Enter para escribir)",
+		"Ubicación de los clips (Enter para escribir)",
 		"Retención de captura",
 		"Clip por defecto",
 		"Voz activada",
@@ -243,15 +208,6 @@ func fieldLabel(i int) string {
 
 func (m *tuiModel) adjust(delta int) {
 	switch m.idx {
-	case fieldDriveRemote:
-		options := append([]string{""}, m.remotes...)
-		at := 0
-		for i, name := range options {
-			if name == m.cfg.DriveRemote {
-				at = i
-			}
-		}
-		m.cfg.DriveRemote = options[(at+delta+len(options))%len(options)]
 	case fieldRetention:
 		m.cfg.RetentionMinutes = clamp(m.cfg.RetentionMinutes+delta, 1, 120)
 	case fieldDefaultClip:
@@ -294,8 +250,6 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.mu.Unlock()
 		return m, m.waitLog()
-	case remotesMsg:
-		m.remotes = msg.list
 	case tea.KeyMsg:
 		if m.editing {
 			switch msg.String() {
@@ -303,9 +257,11 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.stopChild()
 				return m, tea.Quit
 			case "enter":
-				m.cfg.DrivePath = m.editBuf
+				if strings.TrimSpace(m.editBuf) != "" {
+					m.cfg.ClipsDir = m.editBuf
+				}
 				m.editing = false
-				m.status = "carpeta Drive: " + m.cfg.DrivePath + " · s para aplicar"
+				m.status = "ubicación de clips: " + m.cfg.ClipsDir + " · s para aplicar"
 			case "esc":
 				m.editing = false
 			case "backspace":
@@ -333,9 +289,9 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "right", "l":
 			m.adjust(1)
 		case "enter":
-			if m.idx == fieldDriveFolder {
+			if m.idx == fieldClipsDir {
 				m.editing = true
-				m.editBuf = m.cfg.DrivePath
+				m.editBuf = m.cfg.ClipsDir
 			} else {
 				m.adjust(1)
 			}
@@ -363,16 +319,11 @@ var (
 func (m *tuiModel) View() string {
 	var b strings.Builder
 	b.WriteString(tuiTitle.Render("ressy-clips") + tuiDim.Render("  —  configuración mínima\n\n"))
-	drive := m.driveState()
-	driveStyle := tuiWarn
-	if m.cfg.DriveRemote != "" {
-		driveStyle = tuiOK
-	}
 	daemonState := tuiWarn.Render("detenido")
 	if m.running {
 		daemonState = tuiOK.Render("corriendo")
 	}
-	fmt.Fprintf(&b, "Daemon: %s   Drive: %s   Modelo whisper: %s\n\n", daemonState, driveStyle.Render(drive), m.modelState())
+	fmt.Fprintf(&b, "Daemon: %s   Clips: %s   Modelo whisper: %s\n\n", daemonState, m.clipsState(), m.modelState())
 	for i := 0; i < fieldCount; i++ {
 		cursor := "  "
 		label := fieldLabel(i)
@@ -389,7 +340,7 @@ func (m *tuiModel) View() string {
 	}
 	m.mu.Unlock()
 	fmt.Fprintf(&b, "\n%s\n", m.status)
-	b.WriteString(tuiDim.Render("↑↓ navegar · ←→ ajustar/elegir remoto · Enter escribir carpeta · s guardar y aplicar · q salir") + "\n")
+	b.WriteString(tuiDim.Render("↑↓ navegar · ←→ ajustar · Enter escribir ubicación · s guardar y aplicar · q salir") + "\n")
 	return b.String()
 }
 

@@ -22,11 +22,11 @@ incluido el instante que provocó la orden. El pre/post-roll exacto es un ajuste
 de configuración, no una decisión de código.
 
 El resultado es un archivo local (por defecto en `~/Videos/Ressy-Clips/` con
-marca de fecha, ruta configurable). Opcionalmente se sube a Google Drive con
-rclone configurado manualmente por el usuario fuera del programa y, tras
-verificarse, el local se borra. El programa no se conecta directamente a
-Google ni trae credenciales: sin remoto configurado no hay subida. La ruta de
-voz nunca usa red.
+marca de fecha, ruta configurable desde la TUI). Si esa ubicación apunta a una
+carpeta dentro de un montaje rclone de Google Drive hecho fuera del programa,
+los clips nacen directamente ahí. El programa no se conecta directamente a
+Google, no trae credenciales ni dependencia de rclone. La ruta de voz nunca
+usa red.
 
 ## 2. Requisito dominante: consumir poquísimo
 
