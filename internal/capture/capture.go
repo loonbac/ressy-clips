@@ -228,6 +228,27 @@ func (m *Manager) Stop() {
 			<-m.ffDone
 		}
 	}
+	if m.runDir != "" {
+		removeEmptySegments(m.runDir)
+	}
+}
+
+// removeEmptySegments borra el segmento abierto que nunca recibió paquetes
+// (0 bytes al cerrar), para no dejar basura de 0 bytes entre los segmentos.
+func removeEmptySegments(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if _, ok := parseIndex(e.Name()); !ok {
+			continue
+		}
+		info, err := e.Info()
+		if err == nil && info.Size() == 0 {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 func parseIndex(name string) (int, bool) {
