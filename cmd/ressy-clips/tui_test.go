@@ -45,11 +45,26 @@ func TestViewGrokStyleWithSpinner(t *testing.T) {
 	m := initialModel(config.Defaults(), "/tmp/c.json", "/bin/ressy-clips")
 	m.running = true
 	m.frame = 0
+	m.width = 100
+	m.height = 30
 	view := m.View()
 	for _, want := range []string{"ressy-clips", "⠋", "Ubicación de los clips", "1080p60"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("view sin %q:\n%s", want, view)
 		}
+	}
+	// Dos columnas a pantalla completa: ajustes y registro comparten línea.
+	foundColumns := false
+	for _, line := range strings.Split(view, "\n") {
+		if strings.Contains(line, "Ubicación de los clips") && strings.Contains(line, "REGISTRO") {
+			foundColumns = true
+		}
+	}
+	if !foundColumns {
+		t.Fatalf("sin layout de dos columnas:\n%s", view)
+	}
+	if n := len(strings.Split(strings.TrimRight(view, "\n"), "\n")); n < 28 {
+		t.Fatalf("la vista no llena la pantalla: %d líneas en 100x30", n)
 	}
 }
 
