@@ -29,6 +29,18 @@ func padRight(s string, width int) string {
 }
 
 func (m *tuiModel) View() string {
+	base := m.renderMain()
+	if !m.browsing {
+		return base
+	}
+	w := m.width
+	if w < 60 {
+		w = 80
+	}
+	return overlayCenter(base, m.browserView(w), w)
+}
+
+func (m *tuiModel) renderMain() string {
 	w := m.width
 	if w < 60 {
 		w = 80

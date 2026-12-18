@@ -210,9 +210,54 @@ func TestWhisperTranscriberWithFakeBinary(t *testing.T) {
 
 func TestWhisperArgsIncludePrompt(t *testing.T) {
 	tr := &WhisperTranscriber{Bin: "whisper-cli", Model: "m.bin", Lang: "es", Prompt: DefaultPrompt}
-	args := strings.Join(tr.args("u.wav", "u"), " ")
+	args := strings.Join(tr.args("u.wav", "u", DefaultPrompt), " ")
 	if !strings.Contains(args, "--prompt Ressy") {
 		t.Fatalf("args sin prompt de sesgo: %s", args)
+	}
+}
+
+type dualTranscriber struct{ primary, noPrompt string }
+
+func (d dualTranscriber) Transcribe(ctx context.Context, s []int16, sr int) (string, error) {
+	return d.primary, nil
+}
+func (d dualTranscriber) TranscribeNoPrompt(ctx context.Context, s []int16, sr int) (string, error) {
+	return d.noPrompt, nil
+}
+
+func runOneUtterance(t *testing.T, tr Transcriber) (bool, string) {
+	t.Helper()
+	frames := make(chan []int16, 1000)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	got := make(chan string, 1)
+	go Run(ctx, frames, tr, func(end time.Time, text string) { got <- text })
+	for i := 0; i < 30; i++ {
+		frames <- constFrame(8000)
+	}
+	for i := 0; i < 60; i++ {
+		frames <- constFrame(0)
+	}
+	select {
+	case text := <-got:
+		return true, text
+	case <-time.After(2 * time.Second):
+		return false, ""
+	}
+}
+
+func TestRunRejectsPromptHallucinationOnHumming(t *testing.T) {
+	// Tararear: con prompt whisper alucina la orden; sin prompt solo oye música.
+	called, _ := runOneUtterance(t, dualTranscriber{primary: "Ressy, clipea un minuto", noPrompt: "(música)"})
+	if called {
+		t.Fatal("la alucinación por tarareo no debe llegar al handler")
+	}
+}
+
+func TestRunAcceptsConfirmedCommand(t *testing.T) {
+	called, text := runOneUtterance(t, dualTranscriber{primary: "Ressy, clipea un minuto", noPrompt: "Reci, clipe a esto"})
+	if !called || text != "Reci, clipe a esto" {
+		t.Fatalf("orden confirmada no aceptada: called=%v text=%q", called, text)
 	}
 }
 
