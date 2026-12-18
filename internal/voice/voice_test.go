@@ -1,0 +1,156 @@
+package voice
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func constFrame(amp int16) []int16 {
+	f := make([]int16, FrameSamples)
+	for i := range f {
+		f[i] = amp
+	}
+	return f
+}
+
+func TestSegmenterReturnsUtteranceAfterSilence(t *testing.T) {
+	seg := NewSegmenter(DefaultSampleRate)
+	for i := 0; i < 50; i++ {
+		if _, ok := seg.Process(constFrame(0)); ok {
+			t.Fatal("silencio no debe producir enunciado")
+		}
+	}
+	for i := 0; i < 100; i++ {
+		seg.Process(constFrame(8000))
+	}
+	var utt []int16
+	for i := 0; i < 60; i++ {
+		if u, ok := seg.Process(constFrame(0)); ok {
+			utt = u
+			break
+		}
+	}
+	if len(utt) < DefaultSampleRate/2 {
+		t.Fatalf("enunciado demasiado corto: %d samples", len(utt))
+	}
+}
+
+func TestSegmenterIgnoresShortBurst(t *testing.T) {
+	seg := NewSegmenter(DefaultSampleRate)
+	seg.Process(constFrame(12000))
+	seg.Process(constFrame(12000))
+	for i := 0; i < 60; i++ {
+		if _, ok := seg.Process(constFrame(0)); ok {
+			t.Fatal("un golpe corto no debe transcribirse")
+		}
+	}
+}
+
+type blockingTranscriber struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingTranscriber) Transcribe(ctx context.Context, samples []int16, sampleRate int) (string, error) {
+	b.entered <- struct{}{}
+	<-b.release
+	return "Ressy, clipea esto", nil
+}
+func TestRunDoesNotBlockOnTranscription(t *testing.T) {
+	frames := make(chan []int16, 1000)
+	tr := &blockingTranscriber{entered: make(chan struct{}, 4), release: make(chan struct{})}
+	var mu sync.Mutex
+	var ends []time.Time
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go Run(ctx, frames, tr, func(end time.Time, transcript string) { mu.Lock(); ends = append(ends, end); mu.Unlock() })
+	sendUtterance := func() {
+		for i := 0; i < 30; i++ {
+			frames <- constFrame(8000)
+		}
+		for i := 0; i < 60; i++ {
+			frames <- constFrame(0)
+		}
+	}
+	sendUtterance()
+	select {
+	case <-tr.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("la primera transcripción nunca empezó")
+	}
+	// Con la primera transcripción aún bloqueada, el segundo enunciado debe
+	// segmentarse y llegar a transcribirse: Run no puede bloquearse.
+	sendUtterance()
+	var secondEnteredAt time.Time
+	select {
+	case <-tr.entered:
+		secondEnteredAt = time.Now()
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run se bloqueó en la transcripción: el segundo enunciado nunca empezó")
+	}
+	close(tr.release)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(ends)
+		mu.Unlock()
+		if n == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ends) != 2 {
+		t.Fatalf("enunciados entregados = %d, quiero 2", len(ends))
+	}
+	if ends[0].After(secondEnteredAt) {
+		t.Fatalf("el fin del primer enunciado (%v) se tomó tras la segunda transcripción (%v)", ends[0], secondEnteredAt)
+	}
+}
+
+func TestWhisperTranscriberWithFakeBinary(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "whisper-cli-fake")
+	body := "#!/bin/sh\n" +
+		"out=\"\"\n" +
+		"prev=\"\"\n" +
+		"for a in \"$@\"; do if [ \"$prev\" = \"-of\" ]; then out=\"$a\"; fi; prev=\"$a\"; done\n" +
+		"printf 'Ressy, clipea esto\\n' > \"$out.txt\"\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	model := filepath.Join(dir, "modelo.bin")
+	if err := os.WriteFile(model, []byte("fake"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := NewWhisperTranscriber(script, model, "es", 5*time.Second)
+	if err != nil {
+		t.Fatalf("NewWhisperTranscriber: %v", err)
+	}
+	text, err := tr.Transcribe(context.Background(), constFrame(1000), DefaultSampleRate)
+	if err != nil {
+		t.Fatalf("Transcribe: %v", err)
+	}
+	if !strings.Contains(text, "Ressy") {
+		t.Fatalf("texto inesperado: %q", text)
+	}
+}
+
+func TestWhisperTranscriberDisabledWithoutModel(t *testing.T) {
+	if _, err := NewWhisperTranscriber("whisper-cli", "", "es", time.Second); err == nil {
+		t.Fatal("sin modelo debe fallar al construir")
+	}
+}
+
+func TestWriteWAVHeader(t *testing.T) {
+	wav := writeWAV([]int16{1, -1, 100}, 16000)
+	if len(wav) != 44+6 || string(wav[:4]) != "RIFF" || string(wav[8:12]) != "WAVE" {
+		t.Fatalf("WAV mal formado: %d bytes", len(wav))
+	}
+}

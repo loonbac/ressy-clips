@@ -1,0 +1,50 @@
+package grammar
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestParse(t *testing.T) {
+	def := 30 * time.Second
+	max := 5 * time.Minute
+	cases := []struct {
+		name    string
+		in      string
+		want    time.Duration
+		wantErr error
+	}{
+		{"por defecto saca clip", "Ressy, saca un clip", 30 * time.Second, nil},
+		{"por defecto clipea esto", "ressy clipea esto", 30 * time.Second, nil},
+		{"segundos en dígitos", "Ressy clipea 40 segundos", 40 * time.Second, nil},
+		{"un minuto", "ressy clipea un minuto", time.Minute, nil},
+		{"palabras compuestas", "Ressy, clipea treinta y cinco segundos", 35 * time.Second, nil},
+		{"medio minuto", "ressy saca un clip de medio minuto", 30 * time.Second, nil},
+		{"dos minutos en palabras", "Resy clipea dos minutos", 2 * time.Minute, nil},
+		{"veinticinco fusionado", "ressy clipea veinticinco segundos", 25 * time.Second, nil},
+		{"doscientos setenta y cinco", "ressy clipea doscientos setenta y cinco segundos", 275 * time.Second, nil},
+		{"unidad sin cantidad", "ressy clipea muchos segundos", 0, ErrUnparsedDuration},
+		{"sin wake", "saca un clip de 40 segundos", 0, ErrNoWake},
+		{"sin intención", "Ressy, qué hora es", 0, ErrNoIntent},
+		{"sobre el tope", "ressy clipea 10 minutos", 0, ErrDurationOutOfRange},
+		{"vacía", "  ", 0, ErrEmptyTranscript},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := Parse(c.in, def, max)
+			if c.wantErr != nil {
+				if !errors.Is(err, c.wantErr) {
+					t.Fatalf("Parse(%q) err = %v, quiero %v", c.in, err, c.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Parse(%q) error inesperado: %v", c.in, err)
+			}
+			if got.Duration != c.want {
+				t.Fatalf("Parse(%q) = %v, quiero %v", c.in, got.Duration, c.want)
+			}
+		})
+	}
+}
