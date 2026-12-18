@@ -57,30 +57,35 @@ La optimización es estructural, en tres piezas:
    degrada a captura proxy de menor coste y se avisa en el log; nunca se finge
    un modo rápido que no existe.
 
-## 3. Stack decidido: Rust, daemon headless
+## 3. Stack decidido: Go, daemon headless
 
-Decisión: **Rust** para el daemon, sin capa de UI. Evaluación frente a las
+Decisión: **Go** para el daemon, sin capa de UI. Evaluación frente a las
 alternativas que se barajaron:
 
 | Candidata | Agentes programan rápido | Consumo residente | Madurez / ecosistema | Veredicto |
 | :--- | :--- | :--- | :--- | :--- |
-| **Rust** | Compila más lento y el borrow checker fricciona; mitigable con la caché de `target/` central y módulos pequeños | Huella mínima, cero GC: encaja con «poquísimo» | YA existe en el ecosistema Ressy: `ressy-voiceagent` resuelve captura PipeWire/cpal, wake-word ONNX y transcripción local; `ressy-tv` la parte de media | **Elegida** |
-| Go | Lo más rápido para agentes hoy: compilación en segundos, lenguaje simple | Runtime + GC residentes en un daemon siempre encendido; la ruta de media/PipeWire exigiría cgo o procesos externos | Reescribiría desde cero la voz que ya existe en Rust | Descartada: optimiza la escritura, no el producto |
+| **Go** | Lo más rápido para agentes hoy: compilación en segundos, lenguaje simple, goroutines para el pipeline captura→wake→transcripción→clip | Runtime + GC residentes: decenas de MB en un daemon siempre encendido; los costes dominantes (inferencia ONNX, encoder HW) son del modelo y de ffmpeg, no del lenguaje | Binario único; wake-word/transcripción vía ONNX y procesos externos (p. ej. whisper) sin cgo pesado de media; la captura por segmentos orquesta ffmpeg, que es igual de rápida la lance Go o Rust | **Elegida para v1** |
+| Rust | Compila más lento y el borrow checker fricciona en los bucles de corrección de agentes | Huella mínima, cero GC: la mejor en absoluto, pero por un margen (decenas de MB, fracciones de CPU) que no decide el objetivo de §2 | Ecosistema nativo cpal/pipewire/ort sólido; era la elegida apoyándose en reutilizar `ressy-voiceagent`, que está **deprecado y sin terminar** (confirmado por su autor, 2026-12-18): no hay nada vivo que reutilizar | Descartada en v1 sin esa reutilización. Disparador de revisión: que las mediciones de §2 fallen por el runtime de Go, o que la captura necesite integración PipeWire nativa cero-copia que un subproceso no dé |
 | Rune (Anomaly) | Diseñado para agentes (render headless a PNG y árbol), pero a otra capa | — | Framework de **UI** GPU en Rust, pre-release por `rev` de `dev` | Descartada por capa: ressy-clips no tiene UI; cargar un renderer sería coste sin uso. Revisitar solo si aparece una UI |
 | Blood (Anomaly) | Lenguaje nuevo: cero datos de entrenamiento en los agentes | Promete cero `unsafe` y binarios rápidos | Al 2026-12-18 su README aún anuncia el compilador «para la próxima semana»; solo hay 5 CLI en vivo, sin toolchain instalable desde el repo | Descartada en v1 por inmadura. Disparador de revisión: compilador publicado + spike que replique wake-word y captura por segmentos, medido contra esta v1 |
 
-Rune y Rust no compiten: Rune es una capa de presentación sobre Rust. La
-pregunta real era Go o Rust como lenguaje del daemon, y la responde el
-requisito dominante más la reutilización: se parte del pipeline de voz ya
-probado en `ressy-voiceagent` (micrófono 16 kHz mono, wake-word «Oye Ressy»,
-transcripción local), extendiéndolo con gramática de clips y con la captura de
-media por segmentos descrita en §2.
+Rune no compite con Go ni con Rust: es una capa de presentación sobre Rust. La
+pregunta real era Go o Rust como lenguaje del daemon. Sin reutilización
+posible, pesan dos hechos: (1) los agentes llegan a v1 mucho antes en Go
+(compilación y corrección de errores en segundos frente a minutos), y
+(2) el objetivo «poquísimo» se gana o se pierde en el diseño de §2 — wake-word
+gated, segmentos con encoder HW, clip por remux — no en el runtime: la
+inferencia y ffmpeg consumen lo mismo escritos desde Go que desde Rust. Rust
+quedó descartado por velocidad de entrega de agentes, no por lento.
+
+La decisión se reabre con datos, no con gustos: si al medir el daemon v1 los
+objetivos de §2 fallan por RSS/CPU del runtime Go, el núcleo caliente
+(captura + wake-word) se reescribe en Rust tras esa medición, con números.
 
 Notas de plataforma: Linux primero, PipeWire como fuente de captura (audio del
 sistema, micrófono y, si la fuente incluye video, Portals/`wlr-screencopy` en
 Wayland). Compilar y verificar siempre en nixos-laptop (regla global del
-proyecto); la caché central de `cargo target` mantiene la compilación de
-agente en tiempos razonables sin `target/` dentro del repo.
+proyecto).
 
 ## 4. Alcance v1
 

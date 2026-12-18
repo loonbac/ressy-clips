@@ -6,12 +6,12 @@ revisión nativa y entrega están en el `AGENTS.md` global y no se repiten aquí
 
 ## 0. Mapa de este repositorio (rellenar por repo)
 
-- **Stack:** Rust (daemon headless, sin UI). Decisión y alcance: `PRODUCT.md`.
+- **Stack:** Go (daemon headless, sin UI). Decisión y alcance: `PRODUCT.md` §3.
 - **Comandos:**
-  - Prueba de un archivo: `cargo test` (en nixos-laptop; ver regla global de compilación)
-  - Pruebas completas: `cargo test`
-  - Lint / tipos: `cargo clippy`
-  - Build: `cargo build --release`
+  - Prueba de un archivo: `go test ./...` (en nixos-laptop; ver regla global de compilación)
+  - Pruebas completas: `go test ./...`
+  - Lint / tipos: `go vet ./...`
+  - Build: `go build`
 - **Checks:** <!-- linter y archivo de configuración; reglas propias y dónde viven; CI -->
 - **CI local:** `ci/ci-local` (sección 9). <!-- qué queda en CI remoto porque no corre en Linux, y por qué -->
   (si no hay, ver sección 7, paso 2)
@@ -233,7 +233,7 @@ Reglas de aplicación:
 
 Una línea por regla: `- <regla> — <incidente que la originó>`.
 
-<!-- vacío hasta que una corrección no pueda resolverse con los pasos 1–3 -->
+- Verificar que un proyecto sigue activo antes de apoyar una decisión de stack en reutilizarlo — se asumió `ressy-voiceagent` vivo por existir en disco y Rust perdió su premisa; está deprecado y sin terminar (2026-12-18).
 
 ## 9. CI local con atestación firmada
 
