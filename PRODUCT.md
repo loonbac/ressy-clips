@@ -102,9 +102,10 @@ Dentro:
   no es un modo de esta v1: a 60 fps el coste extra medido es pequeño (el
   gasto está en leer el framebuffer, no en codificar).
 - Clip por remux de segmentos al terminar la frase (< 2 s), con marca de fecha.
-- Feedback sin UI al instante de detectar la orden: notificación del sistema y
-  tono corto («te oí»); al guardar el clip, segundo aviso con tono de éxito
-  (o de error si la extracción falla). Desactivable con `-no-feedback`.
+- Feedback sin UI: al detectar la orden, notificación del sistema inmediata
+  (sin sonido); al completar el proceso (clip guardado), un solo sonido con
+  cola de decaimiento y margen final. Si la extracción falla, solo
+  notificación de error. Desactivable con `-no-feedback`.
 - Fallos nombrados, nunca silenciosos: sin fuente de captura, sin encoder HW,
   orden ininteligible o duración fuera de rango → error claro en el log y con
   sonido corto configurable; jamás un clip vacío presentado como éxito.
