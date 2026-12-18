@@ -24,8 +24,16 @@ import (
 // ni extrayendo clips de un buffer muerto.
 var ErrCaptureDied = errors.New("proceso de captura terminado")
 
+// Backends de captura.
+const (
+	BackendWF      = "wf"      // wf-recorder (wlr-screencopy) → ffmpeg segmentador
+	BackendKmsgrab = "kmsgrab" // ffmpeg directo: DRM → CUDA (cero-copia) → NVENC
+)
+
 // Config reúne las rutas de binarios y los parámetros de captura.
 type Config struct {
+	Backend        string // "wf" (defecto si vacío) o "kmsgrab"
+	DRMDevice      string // dispositivo DRM para kmsgrab (p. ej. /dev/dri/card1)
 	RecorderBin    string // wf-recorder (wlr-screencopy) o ruta absoluta
 	FFmpegBin      string
 	FFProbeBin     string
@@ -129,9 +137,43 @@ func (m *Manager) ffmpegArgs(pattern string) []string {
 		"-reset_timestamps", "1", pattern}
 }
 
-// Start crea el directorio de la corrida y levanta ffmpeg (segmentador) y el
-// grabador de pantalla alimentándolo por una pipe.
+func (m *Manager) kmsgrabArgs(pattern string) []string {
+	gop := m.cfg.Framerate / 2
+	if gop < 1 {
+		gop = 1
+	}
+	return []string{"-hide_banner", "-loglevel", "warning",
+		"-device", m.cfg.DRMDevice, "-f", "kmsgrab", "-framerate", strconv.Itoa(m.cfg.Framerate), "-i", "-",
+		"-f", "pulse", "-i", m.cfg.MonitorSource,
+		"-f", "pulse", "-i", m.cfg.MicSource,
+		"-filter_complex", "[0:v]hwmap=derive_device=cuda,scale_cuda=w=1920:h=1080:format=nv12[vout];[1:a][2:a]amix=inputs=2:weights=1 1:normalize=0[aout]",
+		"-map", "[vout]", "-map", "[aout]",
+		"-c:v", "h264_nvenc", "-preset", "p1", "-g", strconv.Itoa(gop), "-b:v", strconv.Itoa(m.cfg.BitrateBps),
+		"-c:a", "aac", "-b:a", "128k",
+		"-f", "segment", "-segment_time", strconv.Itoa(m.cfg.SegmentSeconds),
+		"-reset_timestamps", "1", pattern}
+}
+
+func (m *Manager) startKmsgrab(ctx context.Context, pattern string, logFile *os.File) error {
+	m.ffm = exec.CommandContext(ctx, m.cfg.FFmpegBin, m.kmsgrabArgs(pattern)...)
+	m.ffm.Stderr = logFile
+	if err := m.ffm.Start(); err != nil {
+		return fmt.Errorf("arrancar ffmpeg kmsgrab (¿capability CAP_SYS_ADMIN en %s?): %w", m.cfg.FFmpegBin, err)
+	}
+	m.ffDone = make(chan struct{})
+	go m.watch("ffmpeg kmsgrab", m.ffm, m.ffDone)
+	log.Printf("captura kmsgrab iniciada en %s (device %s, %dfps a 1080p, segmentos de %ds)", m.runDir, m.cfg.DRMDevice, m.cfg.Framerate, m.cfg.SegmentSeconds)
+	return nil
+}
+
+// Start crea el directorio de la corrida y levanta la captura según el backend:
+// wf (grabador + segmentador por pipe) o kmsgrab (ffmpeg único cero-copia).
 func (m *Manager) Start(ctx context.Context) error {
+	switch m.cfg.Backend {
+	case "", BackendWF, BackendKmsgrab:
+	default:
+		return fmt.Errorf("backend de captura desconocido %q (wf|kmsgrab)", m.cfg.Backend)
+	}
 	if err := os.MkdirAll(m.cfg.SegmentsDir, 0o755); err != nil {
 		return fmt.Errorf("crear directorio de segmentos: %w", err)
 	}
@@ -155,6 +197,10 @@ func (m *Manager) Start(ctx context.Context) error {
 		return fmt.Errorf("crear log de captura: %w", err)
 	}
 	defer logFile.Close()
+
+	if m.cfg.Backend == BackendKmsgrab {
+		return m.startKmsgrab(ctx, pattern, logFile)
+	}
 
 	m.ffm = exec.CommandContext(ctx, m.cfg.FFmpegBin, m.ffmpegArgs(pattern)...)
 	m.ffm.Stdin = r
@@ -221,6 +267,9 @@ func (m *Manager) Stop() {
 		}
 	}
 	if m.ffm != nil && m.ffm.Process != nil && m.ffDone != nil {
+		if m.wf == nil { // kmsgrab: ffmpeg es el único proceso; hay que interrumpirlo
+			m.ffm.Process.Signal(os.Interrupt)
+		}
 		select {
 		case <-m.ffDone:
 		case <-time.After(5 * time.Second):

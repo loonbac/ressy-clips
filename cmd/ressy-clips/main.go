@@ -31,6 +31,8 @@ func defaultClipsDir() string {
 func main() {
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
 
+	backend := flag.String("backend", "wf", "backend de captura: wf (wlr-screencopy) o kmsgrab (cero-copia, ffmpeg con CAP_SYS_ADMIN)")
+	driDevice := flag.String("dri-device", "/dev/dri/card1", "dispositivo DRM para -backend kmsgrab")
 	recorderBin := flag.String("recorder-bin", "wf-recorder", "grabador de pantalla (wlr-screencopy)")
 	ffmpegBin := flag.String("ffmpeg-bin", "ffmpeg", "ffmpeg")
 	ffprobeBin := flag.String("ffprobe-bin", "ffprobe", "ffprobe")
@@ -83,6 +85,7 @@ func main() {
 	}
 	if !*noCapture {
 		mgr = capture.NewManager(capture.Config{
+			Backend: *backend, DRMDevice: *driDevice,
 			RecorderBin: *recorderBin, FFmpegBin: *ffmpegBin, FFProbeBin: *ffprobeBin,
 			Output: *output, MonitorSource: *monitor, MicSource: *mic,
 			Framerate: *framerate, BitrateBps: *bitrateMbps * 1_000_000,
