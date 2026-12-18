@@ -36,7 +36,7 @@ Daemon sin UI que graba la pantalla a **1080p60** en continuo (segmentos NVENC c
 
 ## Backend eficiente: kmsgrab evaluado y descartado en esta GPU
 
-La ruta cero-copia (`kmsgrab` → `hwmap` a CUDA → NVENC, sin wf-recorder) se probó en la RTX 3060 con el driver propietario de NVIDIA: el import DRM→CUDA devuelve ENOSYS con este ffmpeg/driver, y la variante con copia por RAM (`hwdownload` → `hwupload_cuda`) graba a ~9 fps (el readback síncrono es el cuello). Inaceptable para 1080p60, así que el backend por defecto sigue siendo wf-recorder, que sí entrega 60 fps reales (~21 % de un núcleo y ~460 MB RSS en escritorio). En hardware con VAAPI (Intel/AMD) kmsgrab puede ser viable; aquí no.
+La ruta cero-copia (`kmsgrab` → `hwmap` a CUDA → NVENC, sin wf-recorder) se probó en la RTX 3060 con el driver propietario de NVIDIA, con la capability aplicada a una copia de ffmpeg: el import DRM→CUDA devuelve ENOSYS, la variante Vulkan→CUDA también (segundo `hwmap`), la cadena VAAPI con `nvidia-vaapi-driver` upstream falla en encode (ENOSYS) y la variante con copia por RAM (`hwdownload` → `hwupload_cuda`) graba a ~9 fps (el readback síncrono es el cuello). Inaceptable para 1080p60, así que el backend por defecto sigue siendo wf-recorder, que sí entrega 60 fps reales (~21 % de un núcleo y ~460 MB RSS en escritorio). Sunshine resuelve esto con interop EGL↔CUDA en C++ propio (no con filtros ffmpeg); en hardware con VAAPI (Intel/AMD) kmsgrab puede ser viable, aquí no.
 
 Para referencia, la capability que kmsgrab exige (concedida a una copia de ffmpeg) se aplica una sola vez con tu contraseña:
 
