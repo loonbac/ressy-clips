@@ -40,6 +40,20 @@ func TestSegmenterReturnsUtteranceAfterSilence(t *testing.T) {
 	}
 }
 
+func TestSegmenterAcceptsFastShortCommand(t *testing.T) {
+	// Una orden real hablada rápido dura ~0,4 s de voz: no debe descartarse.
+	seg := NewSegmenter(DefaultSampleRate)
+	for i := 0; i < 20; i++ {
+		seg.Process(constFrame(8000))
+	}
+	for i := 0; i < 60; i++ {
+		if _, ok := seg.Process(constFrame(0)); ok {
+			return
+		}
+	}
+	t.Fatal("una orden corta de ~0,4 s debió aceptarse")
+}
+
 func TestSegmenterIgnoresShortBurst(t *testing.T) {
 	seg := NewSegmenter(DefaultSampleRate)
 	seg.Process(constFrame(12000))
