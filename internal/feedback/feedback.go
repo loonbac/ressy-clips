@@ -32,28 +32,31 @@ func Notify(ctx context.Context, title, body string) error {
 	return nil
 }
 
-// Efectos WAV sintetizados con parciales y decaimiento (estilo UI moderna),
-// incrustados para que el binario sea autónomo: detection (pop/pluck «te oí»),
-// success (carillón ascendente de dos notas) y error (pulso bajo descendente).
+// Un solo WAV para todo el proceso detección→clip guardado: detectar y tener
+// éxito son el mismo proceso y se anuncia una sola vez, al completar. Sintetizado
+// con parciales y decaimiento largo con margen final (fundido a cero + cola),
+// para que no se corte en seco. Incrustado para que el binario sea autónomo.
+// Detection solo muestra notificación (aviso inmediato sin sonido) y Error no
+// suena: solo notificación.
 //
-//go:embed sounds/detection.wav sounds/success.wav sounds/error.wav
+//go:embed sounds/clip.wav
 var soundsFS embed.FS
 
-func soundFile(kind Kind) string {
-	switch kind {
-	case Success:
-		return "sounds/success.wav"
-	case Error:
-		return "sounds/error.wav"
-	default:
-		return "sounds/detection.wav"
+func beepFile(kind Kind) (string, bool) {
+	if kind == Success {
+		return "sounds/clip.wav", true
 	}
+	return "", false
 }
 
 func soundData(kind Kind) ([]byte, error) {
-	data, err := soundsFS.ReadFile(soundFile(kind))
+	file, ok := beepFile(kind)
+	if !ok {
+		return nil, nil
+	}
+	data, err := soundsFS.ReadFile(file)
 	if err != nil {
-		return nil, fmt.Errorf("leer sonido %s: %w", soundFile(kind), err)
+		return nil, fmt.Errorf("leer sonido %s: %w", file, err)
 	}
 	return data, nil
 }
@@ -62,9 +65,12 @@ func playArgs() []string {
 	return []string{"-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-f", "pulse", "default"}
 }
 
-// Beep reproduce el WAV incrustado del momento redirigiéndolo a ffmpeg
-// (dependencia ya existente) por su stdin.
+// Beep reproduce el único WAV del proceso (solo en Success) redirigiéndolo a
+// ffmpeg (dependencia ya existente) por su stdin.
 func Beep(ctx context.Context, ffmpegBin string, kind Kind) error {
+	if _, ok := beepFile(kind); !ok {
+		return nil
+	}
 	data, err := soundData(kind)
 	if err != nil {
 		return err
