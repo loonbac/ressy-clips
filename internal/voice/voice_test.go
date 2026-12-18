@@ -2,6 +2,8 @@ package voice
 
 import (
 	"context"
+	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,9 +137,17 @@ func TestRunDoesNotBlockOnTranscription(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go Run(ctx, frames, tr, func(end time.Time, transcript string) { mu.Lock(); ends = append(ends, end); mu.Unlock() })
+	rng := rand.New(rand.NewSource(7))
+	noiseFrame := func() []int16 {
+		f := make([]int16, FrameSamples)
+		for i := range f {
+			f[i] = int16(rng.Intn(12001) - 6000)
+		}
+		return f
+	}
 	sendUtterance := func() {
 		for i := 0; i < 30; i++ {
-			frames <- constFrame(8000)
+			frames <- noiseFrame() // tipo voz: ZCR alto, no tonal
 		}
 		for i := 0; i < 60; i++ {
 			frames <- constFrame(0)
@@ -216,24 +226,29 @@ func TestWhisperArgsIncludePrompt(t *testing.T) {
 	}
 }
 
-type dualTranscriber struct{ primary, noPrompt string }
+type orderTranscriber struct{ text string }
 
-func (d dualTranscriber) Transcribe(ctx context.Context, s []int16, sr int) (string, error) {
-	return d.primary, nil
-}
-func (d dualTranscriber) TranscribeNoPrompt(ctx context.Context, s []int16, sr int) (string, error) {
-	return d.noPrompt, nil
+func (o orderTranscriber) Transcribe(ctx context.Context, s []int16, sr int) (string, error) {
+	return o.text, nil
 }
 
-func runOneUtterance(t *testing.T, tr Transcriber) (bool, string) {
+func sineFrame(freq float64, amp int16) []int16 {
+	f := make([]int16, FrameSamples)
+	for i := range f {
+		f[i] = int16(float64(amp) * math.Sin(2*math.Pi*freq*float64(i)/float64(DefaultSampleRate)))
+	}
+	return f
+}
+
+func runOneUtterance(t *testing.T, tr Transcriber, makeFrame func() []int16) (bool, string) {
 	t.Helper()
 	frames := make(chan []int16, 1000)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	got := make(chan string, 1)
 	go Run(ctx, frames, tr, func(end time.Time, text string) { got <- text })
-	for i := 0; i < 30; i++ {
-		frames <- constFrame(8000)
+	for i := 0; i < 40; i++ {
+		frames <- makeFrame()
 	}
 	for i := 0; i < 60; i++ {
 		frames <- constFrame(0)
@@ -246,18 +261,27 @@ func runOneUtterance(t *testing.T, tr Transcriber) (bool, string) {
 	}
 }
 
-func TestRunRejectsPromptHallucinationOnHumming(t *testing.T) {
-	// Tararear: con prompt whisper alucina la orden; sin prompt solo oye música.
-	called, _ := runOneUtterance(t, dualTranscriber{primary: "Ressy, clipea un minuto", noPrompt: "(música)"})
+func TestRunRejectsTonalHumming(t *testing.T) {
+	// Tarareo: tono senoidal sostenido. Aunque el transcriptor devolviera una
+	// orden alucinada, el gate tonal lo descarta antes del ASR.
+	called, _ := runOneUtterance(t, orderTranscriber{"Ressy, clipea un minuto"}, func() []int16 { return sineFrame(220, 12000) })
 	if called {
-		t.Fatal("la alucinación por tarareo no debe llegar al handler")
+		t.Fatal("el tarareo no debe llegar al handler")
 	}
 }
 
-func TestRunAcceptsConfirmedCommand(t *testing.T) {
-	called, text := runOneUtterance(t, dualTranscriber{primary: "Ressy, clipea un minuto", noPrompt: "Reci, clipe a esto"})
+func TestRunAcceptsSpeechLikeAudio(t *testing.T) {
+	rng := rand.New(rand.NewSource(42))
+	noiseFrame := func() []int16 {
+		f := make([]int16, FrameSamples)
+		for i := range f {
+			f[i] = int16(rng.Intn(12001) - 6000)
+		}
+		return f
+	}
+	called, text := runOneUtterance(t, orderTranscriber{"Reci, clipe a esto"}, noiseFrame)
 	if !called || text != "Reci, clipe a esto" {
-		t.Fatalf("orden confirmada no aceptada: called=%v text=%q", called, text)
+		t.Fatalf("audio tipo voz no aceptado: called=%v text=%q", called, text)
 	}
 }
 

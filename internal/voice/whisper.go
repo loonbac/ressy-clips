@@ -85,12 +85,6 @@ func (w *WhisperTranscriber) Transcribe(ctx context.Context, samples []int16, sa
 	return w.transcribe(ctx, samples, sampleRate, w.Prompt)
 }
 
-// TranscribeNoPrompt transcribe sin prompt: es la confirmación independiente
-// de que en el audio hay una orden de verdad y no una alucinación inducida.
-func (w *WhisperTranscriber) TranscribeNoPrompt(ctx context.Context, samples []int16, sampleRate int) (string, error) {
-	return w.transcribe(ctx, samples, sampleRate, "")
-}
-
 func (w *WhisperTranscriber) transcribe(ctx context.Context, samples []int16, sampleRate int, prompt string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, w.Timeout)
 	defer cancel()

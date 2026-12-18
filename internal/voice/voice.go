@@ -10,8 +10,6 @@ import (
 	"os/exec"
 	"strings"
 	"time"
-
-	"github.com/loonbac/ressy-clips/internal/grammar"
 )
 
 // DefaultSampleRate es la frecuencia del camino de voz (16 kHz mono).
@@ -24,12 +22,6 @@ const FrameSamples = 320
 // por subproceso (ver whisper.go); ninguna ruta de voz usa red.
 type Transcriber interface {
 	Transcribe(ctx context.Context, samples []int16, sampleRate int) (string, error)
-}
-
-// NoPromptTranscriber es la segunda pasada que confirma una orden candidata
-// sin el prompt de sesgo (anti-alucinación en audio ambiguo, p. ej. tarareos).
-type NoPromptTranscriber interface {
-	TranscribeNoPrompt(ctx context.Context, samples []int16, sampleRate int) (string, error)
 }
 
 // AudioFrames captura el micrófono con ffmpeg (pulse → s16le 16 kHz) y emite
@@ -99,28 +91,17 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 			// cuando el usuario dejó de hablar y no al llegar el texto.
 			end := time.Now()
 			go func(samples []int16, end time.Time) {
+				if isTonal(samples) {
+					// Tarareo/canto sin palabras: ni se transcribe (con prompt,
+					// whisper alucinaba «Ressy, clipea un minuto» sobre la melodía).
+					log.Printf("descartado: tono sostenido (tarareo/música), no es voz")
+					return
+				}
 				normalizeUtterance(samples) // nivel parejo lejos/cerca del micrófono, sin recortar
 				text, err := tr.Transcribe(ctx, samples, DefaultSampleRate)
 				if err != nil {
 					log.Printf("transcripción: %v", err)
 					return
-				}
-				// Anti-alucinación: si con prompt hay una orden plausible, solo
-				// se acepta si sin prompt también se confirma (tararear a veces
-				// hace oír «Ressy, clipea…» donde solo hay música).
-				if _, perr := grammar.Parse(text, 30*time.Second, 5*time.Minute); perr == nil {
-					if np, ok := tr.(NoPromptTranscriber); ok {
-						vtext, verr := np.TranscribeNoPrompt(ctx, samples, DefaultSampleRate)
-						if verr != nil {
-							log.Printf("verificación sin prompt: %v", verr)
-							return
-						}
-						if _, verr2 := grammar.Parse(vtext, 30*time.Second, 5*time.Minute); verr2 != nil {
-							log.Printf("orden no confirmada sin prompt (%v), descartada: %q / %q", verr2, text, vtext)
-							return
-						}
-						text = vtext
-					}
 				}
 				log.Printf("transcripción: %q", text)
 				onUtterance(end, text)
