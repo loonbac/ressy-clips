@@ -24,6 +24,7 @@ revisión nativa y entrega están en el `AGENTS.md` global y no se repiten aquí
   | `internal/capture/` | captura continua por segmentos NVENC con retención acotada (`PRODUCT.md` §2.2) | tipos exportados de `capture` |
   | `internal/grammar/` | gramática de órdenes/duraciones en español | `grammar.Parse` |
   | `internal/clips/` | extracción de la ventana pedida por remux de segmentos (`PRODUCT.md` §2.3) | `clips.Extract` |
+  | `internal/feedback/` | notificación del sistema y tonos al detectar/guardar clips | `feedback.Announce` |
 
 - **No editar a mano:** <!-- código generado (y comando para regenerarlo), migraciones aplicadas, vendor -->
 
