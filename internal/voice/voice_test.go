@@ -54,6 +54,23 @@ func TestSegmenterAcceptsFastShortCommand(t *testing.T) {
 	t.Fatal("una orden corta de ~0,4 s debió aceptarse")
 }
 
+func TestSegmenterDetectsQuietSpeech(t *testing.T) {
+	// Voz real de micrófono de escritorio: RMS ~0,01 (amp ~350), ambiente ~0,001 (amp ~20).
+	seg := NewSegmenter(DefaultSampleRate)
+	for i := 0; i < 50; i++ {
+		seg.Process(constFrame(20))
+	}
+	for i := 0; i < 40; i++ {
+		seg.Process(constFrame(350))
+	}
+	for i := 0; i < 60; i++ {
+		if _, ok := seg.Process(constFrame(20)); ok {
+			return
+		}
+	}
+	t.Fatal("la voz baja realista no fue detectada")
+}
+
 func TestSegmenterIgnoresShortBurst(t *testing.T) {
 	seg := NewSegmenter(DefaultSampleRate)
 	seg.Process(constFrame(12000))
