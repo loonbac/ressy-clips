@@ -1,12 +1,14 @@
 package voice
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"log"
 	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -31,13 +33,22 @@ func AudioFrames(ctx context.Context, ffmpegBin, micSource string) (<-chan []int
 	if err != nil {
 		return nil, fmt.Errorf("pipe de audio: %w", err)
 	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("arrancar captura de micrófono (%s): %w", micSource, err)
 	}
 	frames := make(chan []int16, 100)
 	go func() {
 		defer close(frames)
-		defer cmd.Wait()
+		defer func() {
+			waitErr := cmd.Wait()
+			if ctx.Err() == nil {
+				// Muerte no ordenada: nombrarla con el stderr de ffmpeg, para
+				// que una fuente pulse mala no parezca un cierre intencional.
+				log.Printf("captura de micrófono (%s) terminó: %v; stderr: %s", micSource, waitErr, strings.TrimSpace(stderr.String()))
+			}
+		}()
 		raw := make([]byte, FrameSamples*2)
 		for {
 			if _, err := io.ReadFull(stdout, raw); err != nil {
@@ -74,14 +85,20 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 			if !done {
 				continue
 			}
+			// La transcripción va en su propia goroutine: Run sigue drenando
+			// frames y segmentando. `end` se toma al terminar el enunciado,
+			// antes de transcribir, para que la ventana del clip cierre
+			// cuando el usuario dejó de hablar y no al llegar el texto.
 			end := time.Now()
-			text, err := tr.Transcribe(ctx, utt, DefaultSampleRate)
-			if err != nil {
-				log.Printf("transcripción: %v", err)
-				continue
-			}
-			log.Printf("transcripción: %q", text)
-			onUtterance(end, text)
+			go func(samples []int16, end time.Time) {
+				text, err := tr.Transcribe(ctx, samples, DefaultSampleRate)
+				if err != nil {
+					log.Printf("transcripción: %v", err)
+					return
+				}
+				log.Printf("transcripción: %q", text)
+				onUtterance(end, text)
+			}(utt, end)
 		}
 	}
 }

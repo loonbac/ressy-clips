@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -47,6 +48,69 @@ func TestSegmenterIgnoresShortBurst(t *testing.T) {
 		if _, ok := seg.Process(constFrame(0)); ok {
 			t.Fatal("un golpe corto no debe transcribirse")
 		}
+	}
+}
+
+type blockingTranscriber struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingTranscriber) Transcribe(ctx context.Context, samples []int16, sampleRate int) (string, error) {
+	b.entered <- struct{}{}
+	<-b.release
+	return "Ressy, clipea esto", nil
+}
+func TestRunDoesNotBlockOnTranscription(t *testing.T) {
+	frames := make(chan []int16, 1000)
+	tr := &blockingTranscriber{entered: make(chan struct{}, 4), release: make(chan struct{})}
+	var mu sync.Mutex
+	var ends []time.Time
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go Run(ctx, frames, tr, func(end time.Time, transcript string) { mu.Lock(); ends = append(ends, end); mu.Unlock() })
+	sendUtterance := func() {
+		for i := 0; i < 30; i++ {
+			frames <- constFrame(8000)
+		}
+		for i := 0; i < 60; i++ {
+			frames <- constFrame(0)
+		}
+	}
+	sendUtterance()
+	select {
+	case <-tr.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("la primera transcripción nunca empezó")
+	}
+	// Con la primera transcripción aún bloqueada, el segundo enunciado debe
+	// segmentarse y llegar a transcribirse: Run no puede bloquearse.
+	sendUtterance()
+	var secondEnteredAt time.Time
+	select {
+	case <-tr.entered:
+		secondEnteredAt = time.Now()
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run se bloqueó en la transcripción: el segundo enunciado nunca empezó")
+	}
+	close(tr.release)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(ends)
+		mu.Unlock()
+		if n == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ends) != 2 {
+		t.Fatalf("enunciados entregados = %d, quiero 2", len(ends))
+	}
+	if ends[0].After(secondEnteredAt) {
+		t.Fatalf("el fin del primer enunciado (%v) se tomó tras la segunda transcripción (%v)", ends[0], secondEnteredAt)
 	}
 }
 
