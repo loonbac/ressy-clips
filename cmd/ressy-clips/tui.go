@@ -176,12 +176,12 @@ func (m *tuiModel) clipsState() string {
 func (m *tuiModel) modelState() string {
 	path := m.cfg.WhisperModel
 	if path == "" {
-		return "se descarga solo al arrancar"
+		return "auto-descarga"
 	}
 	if _, err := os.Stat(path); err == nil {
 		return "listo"
 	}
-	return "se descarga solo al arrancar"
+	return "auto-descarga"
 }
 
 func (m *tuiModel) editCursor() string {
