@@ -64,11 +64,49 @@ func normalize(text string) string {
 
 func hasIntent(tokens []string) bool {
 	for _, t := range tokens {
-		if strings.Contains(t, "clip") || strings.Contains(t, "clipea") {
+		if strings.Contains(t, "clip") {
+			return true
+		}
+		// El ASR se come la consonante inicial de «clipe» con el ataque suave
+		// («lipe», «plipe» en pruebas reales): con el nombre presente en el mismo
+		// enunciado, una distancia de edición de 1 basta como intención.
+		if levenshtein(t, "clipe") <= 1 {
 			return true
 		}
 	}
 	return false
+}
+
+func levenshtein(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	prev := make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		cur := make([]int, len(rb)+1)
+		cur[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			cur[j] = min3(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return prev[len(rb)]
+}
+
+func min3(a, b, c int) int {
+	m := a
+	if b < m {
+		m = b
+	}
+	if c < m {
+		m = c
+	}
+	return m
 }
 
 var digitDuration = regexp.MustCompile(`(\d+)\s*(segundos|segundo|minutos|minuto|segs|mins)\b`)
