@@ -20,9 +20,10 @@ revisión nativa y entrega están en el `AGENTS.md` global y no se repiten aquí
   | Ruta | Responsabilidad | API pública |
   | :--- | :--- | :--- |
   | `src/modules/<modulo>/` | <!-- una frase --> | `public.*` |
-  | (planeado) voz | wake-word siempre activo + transcripción post-activación y gramática de órdenes (`PRODUCT.md` §2.1, §4) | `public.*` |
-  | (planeado) captura | captura continua por segmentos en disco con retención acotada (`PRODUCT.md` §2.2) | `public.*` |
-  | (planeado) clips | extracción de la ventana pedida por remux de segmentos (`PRODUCT.md` §2.3) | `public.*` |
+  | `internal/voice/` | gate por actividad de voz + transcripción whisper local por subproceso (`PRODUCT.md` §2.1) | tipos exportados de `voice` |
+  | `internal/capture/` | captura continua por segmentos NVENC con retención acotada (`PRODUCT.md` §2.2) | tipos exportados de `capture` |
+  | `internal/grammar/` | gramática de órdenes/duraciones en español | `grammar.Parse` |
+  | `internal/clips/` | extracción de la ventana pedida por remux de segmentos (`PRODUCT.md` §2.3) | `clips.Extract` |
 
 - **No editar a mano:** <!-- código generado (y comando para regenerarlo), migraciones aplicadas, vendor -->
 
