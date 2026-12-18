@@ -1,0 +1,74 @@
+{
+  description = "ressy-clips — clips de pantalla por voz a 1080p60, con TUI";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  };
+
+  outputs =
+    { self, nixpkgs }:
+    let
+      systems = [ "x86_64-linux" "aarch64-linux" ];
+      forSystem = nixpkgs.lib.genAttrs systems;
+    in
+    {
+      packages = forSystem (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in
+        {
+          default = pkgs.buildGoModule {
+            pname = "ressy-clips";
+            version = "0.1.0";
+            src = ./.;
+            vendorHash = "sha256-OlI8VkX/Jl5YgDNYBhP+2uQ0bZUZyMyJ69PoyVnvRJA=";
+
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+
+            # Dependencias de runtime: el binario las busca en el PATH.
+            postInstall = ''
+              wrapProgram $out/bin/ressy-clips \
+                --prefix PATH : ${pkgs.lib.makeBinPath [
+                  pkgs.wf-recorder
+                  pkgs.whisper-cpp
+                  pkgs.ffmpeg
+                ]}
+            '';
+
+            meta = {
+              description = "Daemon de clips por voz a 1080p60 (NVENC) con TUI de configuración";
+              mainProgram = "ressy-clips";
+            };
+          };
+        }
+      );
+
+      apps = forSystem (
+        system:
+        {
+          default = {
+            type = "app";
+            program = "${self.packages.${system}.default}/bin/ressy-clips";
+          };
+        }
+      );
+
+      devShells = forSystem (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in
+        {
+          default = pkgs.mkShell {
+            packages = [
+              pkgs.go
+              pkgs.wf-recorder
+              pkgs.whisper-cpp
+              pkgs.ffmpeg
+            ];
+          };
+        }
+      );
+    };
+}
