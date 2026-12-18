@@ -1,0 +1,351 @@
+// Package capture graba la pantalla en continuo por segmentos codificados
+// con NVENC y mantiene una retención acotada en disco. La extracción de un
+// clip solo lee estos segmentos: ver internal/clips.
+package capture
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Config reúne las rutas de binarios y los parámetros de captura.
+type Config struct {
+	RecorderBin    string // wf-recorder (wlr-screencopy) o ruta absoluta
+	FFmpegBin      string
+	FFProbeBin     string
+	Output         string // salida de niri (p. ej. DP-2); vacío = la de wf-recorder por defecto
+	MonitorSource  string // fuente pulse del monitor (audio del sistema)
+	MicSource      string // fuente pulse del micrófono
+	Framerate      int
+	BitrateBps     int
+	SegmentSeconds int
+	Retention      time.Duration
+	SegmentsDir    string
+}
+
+// Segment es un archivo de segmento cerrado con su inicio en la línea de tiempo.
+type Segment struct {
+	Path     string
+	Index    int
+	Start    time.Time
+	Duration time.Duration
+}
+
+// End devuelve el instante en que termina el segmento.
+func (s Segment) End() time.Time { return s.Start.Add(s.Duration) }
+
+// segmentFile es un archivo de segmento antes de situarlo en la línea de tiempo.
+type segmentFile struct {
+	Path     string
+	Index    int
+	Duration time.Duration
+}
+
+// BuildTimeline sitúa archivos en orden por su duración acumulada desde start.
+// history aporta la duración de segmentos ya podados (por índice) para que la
+// salida de los primeros archivos no desplace la línea de tiempo.
+func BuildTimeline(start time.Time, files []segmentFile, history map[int]time.Duration) []Segment {
+	sorted := make([]segmentFile, len(files))
+	copy(sorted, files)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Index < sorted[j].Index })
+	out := make([]Segment, 0, len(sorted))
+	if len(sorted) == 0 {
+		return out
+	}
+	at := start
+	for idx := 0; idx < sorted[0].Index; idx++ {
+		at = at.Add(history[idx]) // 0 si no se conoce: no desplaza
+	}
+	for _, f := range sorted {
+		out = append(out, Segment{Path: f.Path, Index: f.Index, Start: at, Duration: f.Duration})
+		at = at.Add(f.Duration)
+	}
+	return out
+}
+
+// Manager posee los procesos de captura y la línea de tiempo de segmentos.
+type Manager struct {
+	cfg     Config
+	runDir  string
+	start   time.Time
+	wf      *exec.Cmd
+	ffm     *exec.Cmd
+	stopped bool
+
+	mu        sync.Mutex
+	durations map[string]time.Duration
+	byIndex   map[int]time.Duration
+}
+
+// NewManager crea un gestor; Start levanta los procesos.
+func NewManager(cfg Config) *Manager {
+	return &Manager{cfg: cfg, durations: map[string]time.Duration{}, byIndex: map[int]time.Duration{}}
+}
+
+func (m *Manager) recorderArgs() []string {
+	gop := m.cfg.Framerate / 2 // keyframe cada ~0,5 s: corte de clip preciso
+	if gop < 1 {
+		gop = 1
+	}
+	args := []string{"-r", strconv.Itoa(m.cfg.Framerate), "-c", "h264_nvenc",
+		"-p", "preset=p1", "-p", fmt.Sprintf("gop=%d", gop),
+		"-p", fmt.Sprintf("bitrate=%d", m.cfg.BitrateBps),
+		"-m", "matroska", "-f", "pipe:1"}
+	if m.cfg.Output != "" {
+		args = append([]string{"-o", m.cfg.Output}, args...)
+	}
+	return args
+}
+
+func (m *Manager) ffmpegArgs(pattern string) []string {
+	return []string{"-hide_banner", "-loglevel", "warning",
+		"-i", "pipe:0",
+		"-f", "pulse", "-i", m.cfg.MonitorSource,
+		"-f", "pulse", "-i", m.cfg.MicSource,
+		"-filter_complex", "[1:a][2:a]amix=inputs=2:weights=1 1:normalize=0[aout]",
+		"-map", "0:v", "-map", "[aout]",
+		"-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+		"-f", "segment", "-segment_time", strconv.Itoa(m.cfg.SegmentSeconds),
+		"-reset_timestamps", "1", pattern}
+}
+
+// Start crea el directorio de la corrida y levanta ffmpeg (segmentador) y el
+// grabador de pantalla alimentándolo por una pipe.
+func (m *Manager) Start(ctx context.Context) error {
+	if err := os.MkdirAll(m.cfg.SegmentsDir, 0o755); err != nil {
+		return fmt.Errorf("crear directorio de segmentos: %w", err)
+	}
+	m.start = time.Now()
+	m.runDir = filepath.Join(m.cfg.SegmentsDir, fmt.Sprintf("run-%d", m.start.UnixNano()))
+	if err := os.MkdirAll(m.runDir, 0o755); err != nil {
+		return fmt.Errorf("crear directorio de corrida: %w", err)
+	}
+	pattern := filepath.Join(m.runDir, "seg-%05d.mkv")
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		return fmt.Errorf("crear pipe captura: %w", err)
+	}
+
+	logPath := filepath.Join(m.runDir, "capture.log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		r.Close()
+		w.Close()
+		return fmt.Errorf("crear log de captura: %w", err)
+	}
+	defer logFile.Close()
+
+	m.ffm = exec.CommandContext(ctx, m.cfg.FFmpegBin, m.ffmpegArgs(pattern)...)
+	m.ffm.Stdin = r
+	m.ffm.Stderr = logFile
+	if err := m.ffm.Start(); err != nil {
+		r.Close()
+		w.Close()
+		return fmt.Errorf("arrancar ffmpeg segmentador: %w", err)
+	}
+	r.Close()
+
+	m.wf = exec.CommandContext(ctx, m.cfg.RecorderBin, m.recorderArgs()...)
+	m.wf.Stdout = w
+	m.wf.Stderr = logFile
+	if err := m.wf.Start(); err != nil {
+		w.Close()
+		m.ffm.Process.Kill()
+		m.ffm.Wait()
+		return fmt.Errorf("arrancar grabador de pantalla (%s): %w", m.cfg.RecorderBin, err)
+	}
+	w.Close()
+	log.Printf("captura iniciada en %s (salida %q, segmentos de %ds)", m.runDir, m.cfg.Output, m.cfg.SegmentSeconds)
+	return nil
+}
+
+// RunDir devuelve el directorio de la corrida en curso.
+func (m *Manager) RunDir() string { return m.runDir }
+
+// Stop interrumpe grabador y segmentador y espera a que cierren los archivos.
+func (m *Manager) Stop() {
+	m.mu.Lock()
+	m.stopped = true
+	m.mu.Unlock()
+	if m.wf != nil && m.wf.Process != nil {
+		m.wf.Process.Signal(os.Interrupt)
+		done := make(chan error, 1)
+		go func() { done <- m.wf.Wait() }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			m.wf.Process.Kill()
+			<-done
+		}
+	}
+	if m.ffm != nil && m.ffm.Process != nil {
+		done := make(chan error, 1)
+		go func() { done <- m.ffm.Wait() }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			m.ffm.Process.Kill()
+			<-done
+		}
+	}
+}
+
+func parseIndex(name string) (int, bool) {
+	if !strings.HasPrefix(name, "seg-") || !strings.HasSuffix(name, ".mkv") {
+		return 0, false
+	}
+	mid := strings.TrimSuffix(strings.TrimPrefix(name, "seg-"), ".mkv")
+	n, err := strconv.Atoi(mid)
+	return n, err == nil
+}
+
+func (m *Manager) probeDuration(ctx context.Context, path string) (time.Duration, error) {
+	out, err := exec.CommandContext(ctx, m.cfg.FFProbeBin, "-v", "error",
+		"-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path).Output()
+	if err != nil {
+		return 0, fmt.Errorf("ffprobe %s: %w", filepath.Base(path), err)
+	}
+	secs, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	if err != nil {
+		return 0, fmt.Errorf("duración no numérica en %s: %w", filepath.Base(path), err)
+	}
+	return time.Duration(secs * float64(time.Second)), nil
+}
+
+// Segments devuelve los segmentos cerrados ya situados en la línea de tiempo.
+// El segmento que se está escribiendo se excluye: su duración aún no es estable.
+func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
+	entries, err := os.ReadDir(m.runDir)
+	if err != nil {
+		return nil, fmt.Errorf("listar segmentos: %w", err)
+	}
+	var files []segmentFile
+	var maxIdx = -1
+	paths := map[int]string{}
+	for _, e := range entries {
+		if idx, ok := parseIndex(e.Name()); ok {
+			paths[idx] = filepath.Join(m.runDir, e.Name())
+			if idx > maxIdx {
+				maxIdx = idx
+			}
+		}
+	}
+	m.mu.Lock()
+	running := !m.stopped
+	m.mu.Unlock()
+	for idx, path := range paths {
+		if running && idx == maxIdx {
+			continue // aún abierto
+		}
+		m.mu.Lock()
+		d, cached := m.durations[path]
+		m.mu.Unlock()
+		if !cached {
+			d, err = m.probeDuration(ctx, path)
+			if err != nil {
+				continue // segmento a medio cerrar: se reintenta en la siguiente pasada
+			}
+			m.mu.Lock()
+			m.durations[path] = d
+			m.byIndex[idx] = d
+			m.mu.Unlock()
+		}
+		files = append(files, segmentFile{Path: path, Index: idx, Duration: d})
+	}
+	m.mu.Lock()
+	history := make(map[int]time.Duration, len(m.byIndex))
+	for k, v := range m.byIndex {
+		history[k] = v
+	}
+	m.mu.Unlock()
+	return BuildTimeline(m.start, files, history), nil
+}
+
+// Prune borra los segmentos anteriores a la retención configurada.
+func (m *Manager) Prune(ctx context.Context) error {
+	segs, err := m.Segments(ctx)
+	if err != nil {
+		return err
+	}
+	cutoff := time.Now().Add(-m.cfg.Retention)
+	for _, s := range segs {
+		if !s.End().After(cutoff) {
+			if err := os.Remove(s.Path); err == nil {
+				// byIndex conserva la duración: sin ella, los segmentos
+				// siguientes se situarían demasiado pronto en la línea de tiempo.
+				log.Printf("segmento podado %s", filepath.Base(s.Path))
+			}
+		}
+	}
+	return nil
+}
+
+// RunMaintainer poda segmentos viejos hasta que el contexto se cancele.
+func (m *Manager) RunMaintainer(ctx context.Context) {
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := m.Prune(ctx); err != nil {
+				log.Printf("poda de segmentos: %v", err)
+			}
+		}
+	}
+}
+
+// DetectPulseSources lee `ffmpeg -sources pulse` y elige micrófono por defecto
+// y un monitor real (alsa_output) para el audio del sistema. Los nombres
+// devueltos se pueden sobrescribir por configuración.
+func DetectPulseSources(ctx context.Context, ffmpegBin string) (mic, monitor string, err error) {
+	cmd := exec.CommandContext(ctx, ffmpegBin, "-hide_banner", "-sources", "pulse")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", "", fmt.Errorf("listar fuentes pulse: %w", err)
+	}
+	sc := bufio.NewScanner(strings.NewReader(string(out)))
+	sc.Buffer(make([]byte, 64*1024), 64*1024)
+	var monitors []string
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		isDefault := strings.HasPrefix(line, "*")
+		name := fields[0]
+		if isDefault {
+			name = fields[1]
+			mic = name
+		}
+		if strings.HasSuffix(name, ".monitor") {
+			monitors = append(monitors, name)
+		}
+	}
+	for _, mon := range monitors {
+		if strings.HasPrefix(mon, "alsa_output.") {
+			monitor = mon
+			break
+		}
+	}
+	if monitor == "" && len(monitors) > 0 {
+		monitor = monitors[0]
+	}
+	if mic == "" || monitor == "" {
+		return mic, monitor, fmt.Errorf("fuentes pulse incompletas (mic=%q monitor=%q)", mic, monitor)
+	}
+	return mic, monitor, nil
+}
