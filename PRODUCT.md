@@ -21,7 +21,7 @@ pedido con «clipea esto» contiene los 30 s anteriores al fin de la frase,
 incluido el instante que provocó la orden. El pre/post-roll exacto es un ajuste
 de configuración, no una decisión de código.
 
-El resultado es un archivo local (por defecto en `~/Videos/ressy-clips/` con
+El resultado es un archivo local (por defecto en `~/Videos/Ressy-Clips/` con
 marca de fecha, ruta configurable). Sin publicación automática, sin cuenta, sin
 red para la ruta de voz: esta v1 no sube nada a ningún sitio.
 

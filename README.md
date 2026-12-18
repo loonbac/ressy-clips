@@ -31,7 +31,7 @@ Daemon sin UI que graba la pantalla a **1080p60** en continuo (segmentos NVENC c
    nix shell nixpkgs#rclone -c ./ressy-clips drive connect
    ```
 
-   A partir de ahí los clips se suben solos a tu Drive (`ressy-clips/`) y el archivo local se borra tras verificarse la subida. Sin conectar Drive, los clips quedan en `~/Videos/ressy-clips/`.
+   A partir de ahí los clips se suben solos a tu Drive (`ressy-clips/`) y el archivo local se borra tras verificarse la subida. Sin conectar Drive, los clips quedan en `~/Videos/Ressy-Clips/`.
 
 4. **Correr** (todo se autodetecta: salida landscape, fuentes pulse y modelo de whisper, que se descarga solo si falta):
 
