@@ -1,30 +1,28 @@
 package feedback
 
 import (
-	"strings"
+	"encoding/binary"
 	"testing"
 )
 
-func TestToneArgsDistinctPerKind(t *testing.T) {
-	det := strings.Join(toneArgs(Detection), " ")
-	suc := strings.Join(toneArgs(Success), " ")
-	errArgs := strings.Join(toneArgs(Error), " ")
-	if !strings.Contains(det, "880") {
-		t.Fatalf("detección sin su tono agudo: %s", det)
-	}
-	if !strings.Contains(suc, "659.25") || !strings.Contains(suc, "987.77") {
-		t.Fatalf("éxito sin los dos tonos ascendentes: %s", suc)
-	}
-	if !strings.Contains(errArgs, "160") {
-		t.Fatalf("error sin tono bajo: %s", errArgs)
+func TestEmbeddedSoundsAreValidWAV48k(t *testing.T) {
+	for _, kind := range []Kind{Detection, Success, Error} {
+		data, err := soundData(kind)
+		if err != nil {
+			t.Fatalf("kind %v: %v", kind, err)
+		}
+		if len(data) < 10000 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
+			t.Fatalf("kind %v: WAV inválido (%d bytes)", kind, len(data))
+		}
+		if sr := binary.LittleEndian.Uint32(data[24:28]); sr != 48000 {
+			t.Fatalf("kind %v: sample rate %d, quiero 48000", kind, sr)
+		}
 	}
 }
 
-func TestToneArgsToDefaultSink(t *testing.T) {
-	for _, kind := range []Kind{Detection, Success, Error} {
-		args := toneArgs(kind)
-		if args[len(args)-2] != "pulse" || args[len(args)-1] != "default" {
-			t.Fatalf("kind %v no suena por el sink por defecto: %v", kind, args)
-		}
+func TestPlayArgsToDefaultSink(t *testing.T) {
+	args := playArgs()
+	if args[len(args)-2] != "pulse" || args[len(args)-1] != "default" {
+		t.Fatalf("no suena por el sink por defecto: %v", args)
 	}
 }
