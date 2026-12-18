@@ -67,7 +67,7 @@ func Defaults() Config {
 		WhisperLang:        "es",
 		DrivePath:          "ressy-clips",
 		RcloneBin:          "rclone",
-		ClipsDir:           filepath.Join(homeDir(), "Videos", "ressy-clips"),
+		ClipsDir:           filepath.Join(homeDir(), "Videos", "Ressy-Clips"),
 		SegmentsDir:        filepath.Join(os.TempDir(), "ressy-clips", "segments"),
 	}
 }

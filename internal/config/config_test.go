@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -34,6 +35,9 @@ func TestLoadMissingReturnsDefaults(t *testing.T) {
 	}
 	if cfg.Framerate != 60 || cfg.RetentionMinutes != 5 {
 		t.Fatalf("defaults inesperados: %+v", cfg)
+	}
+	if want := filepath.Join("Videos", "Ressy-Clips"); !strings.HasSuffix(cfg.ClipsDir, want) {
+		t.Fatalf("ClipsDir = %q, quiero sufijo %q", cfg.ClipsDir, want)
 	}
 }
 
