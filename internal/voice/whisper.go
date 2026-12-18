@@ -1,0 +1,92 @@
+package voice
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// ErrASRDisabled indica que falta el binario o el modelo de whisper.cpp.
+var ErrASRDisabled = fmt.Errorf("ASR no configurado: falta whisper-cli o el modelo")
+
+// WhisperTranscriber transcribe con whisper.cpp en un subproceso por enunciado.
+type WhisperTranscriber struct {
+	Bin     string
+	Model   string
+	Lang    string
+	Timeout time.Duration
+}
+
+// NewWhisperTranscriber valida binario y modelo antes de arrancar nada.
+func NewWhisperTranscriber(bin, model, lang string, timeout time.Duration) (*WhisperTranscriber, error) {
+	if model == "" {
+		return nil, fmt.Errorf("%w (sin -whisper-model)", ErrASRDisabled)
+	}
+	if _, err := os.Stat(model); err != nil {
+		return nil, fmt.Errorf("%w (modelo %s: %v)", ErrASRDisabled, model, err)
+	}
+	if _, err := exec.LookPath(bin); err != nil {
+		return nil, fmt.Errorf("%w (binario %s: %v)", ErrASRDisabled, bin, err)
+	}
+	if lang == "" {
+		lang = "es"
+	}
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	return &WhisperTranscriber{Bin: bin, Model: model, Lang: lang, Timeout: timeout}, nil
+}
+
+func writeWAV(samples []int16, sampleRate int) []byte {
+	var buf bytes.Buffer
+	dataSize := len(samples) * 2
+	// RIFF/WAVE PCM16 mono.
+	buf.WriteString("RIFF")
+	binary.Write(&buf, binary.LittleEndian, uint32(36+dataSize))
+	buf.WriteString("WAVEfmt ")
+	binary.Write(&buf, binary.LittleEndian, uint32(16))
+	binary.Write(&buf, binary.LittleEndian, uint16(1)) // PCM
+	binary.Write(&buf, binary.LittleEndian, uint16(1)) // mono
+	binary.Write(&buf, binary.LittleEndian, uint32(sampleRate))
+	binary.Write(&buf, binary.LittleEndian, uint32(sampleRate*2))
+	binary.Write(&buf, binary.LittleEndian, uint16(2))
+	binary.Write(&buf, binary.LittleEndian, uint16(16))
+	buf.WriteString("data")
+	binary.Write(&buf, binary.LittleEndian, uint32(dataSize))
+	for _, s := range samples {
+		binary.Write(&buf, binary.LittleEndian, uint16(s))
+	}
+	return buf.Bytes()
+}
+
+// Transcribe escribe el enunciado como WAV temporal y ejecuta whisper-cli.
+func (w *WhisperTranscriber) Transcribe(ctx context.Context, samples []int16, sampleRate int) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, w.Timeout)
+	defer cancel()
+	dir, err := os.MkdirTemp("", "ressy-clips-asr-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	wavPath := filepath.Join(dir, "utt.wav")
+	if err := os.WriteFile(wavPath, writeWAV(samples, sampleRate), 0o600); err != nil {
+		return "", err
+	}
+	prefix := filepath.Join(dir, "utt")
+	args := []string{"-m", w.Model, "-f", wavPath, "-l", w.Lang, "-nt", "-np", "-otxt", "-of", prefix}
+	out, err := exec.CommandContext(ctx, w.Bin, args...).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("whisper-cli: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	text, err := os.ReadFile(prefix + ".txt")
+	if err != nil {
+		return "", fmt.Errorf("salida de whisper-cli: %w", err)
+	}
+	return strings.TrimSpace(string(text)), nil
+}
