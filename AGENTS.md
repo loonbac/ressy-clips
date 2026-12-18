@@ -6,12 +6,12 @@ revisión nativa y entrega están en el `AGENTS.md` global y no se repiten aquí
 
 ## 0. Mapa de este repositorio (rellenar por repo)
 
-- **Stack:** <!-- lenguaje, framework, gestor de paquetes -->
+- **Stack:** Rust (daemon headless, sin UI). Decisión y alcance: `PRODUCT.md`.
 - **Comandos:**
-  - Prueba de un archivo: `<!-- comando -->`
-  - Pruebas completas: `<!-- comando -->`
-  - Lint / tipos: `<!-- comando -->`
-  - Build: `<!-- comando -->`
+  - Prueba de un archivo: `cargo test` (en nixos-laptop; ver regla global de compilación)
+  - Pruebas completas: `cargo test`
+  - Lint / tipos: `cargo clippy`
+  - Build: `cargo build --release`
 - **Checks:** <!-- linter y archivo de configuración; reglas propias y dónde viven; CI -->
 - **CI local:** `ci/ci-local` (sección 9). <!-- qué queda en CI remoto porque no corre en Linux, y por qué -->
   (si no hay, ver sección 7, paso 2)
@@ -20,6 +20,9 @@ revisión nativa y entrega están en el `AGENTS.md` global y no se repiten aquí
   | Ruta | Responsabilidad | API pública |
   | :--- | :--- | :--- |
   | `src/modules/<modulo>/` | <!-- una frase --> | `public.*` |
+  | (planeado) voz | wake-word siempre activo + transcripción post-activación y gramática de órdenes (`PRODUCT.md` §2.1, §4) | `public.*` |
+  | (planeado) captura | captura continua por segmentos en disco con retención acotada (`PRODUCT.md` §2.2) | `public.*` |
+  | (planeado) clips | extracción de la ventana pedida por remux de segmentos (`PRODUCT.md` §2.3) | `public.*` |
 
 - **No editar a mano:** <!-- código generado (y comando para regenerarlo), migraciones aplicadas, vendor -->
 
