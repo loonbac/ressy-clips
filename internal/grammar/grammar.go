@@ -15,6 +15,7 @@ var (
 	ErrNoWake              = errors.New("sin nombre de activación")
 	ErrNoIntent            = errors.New("sin intención de clip")
 	ErrDurationOutOfRange  = errors.New("duración fuera de rango")
+	ErrUnparsedDuration    = errors.New("duración mencionada pero no interpretable")
 	ErrEmptyTranscript     = errors.New("transcripción vacía")
 )
 
@@ -32,13 +33,16 @@ var wakeTokens = map[string]bool{
 }
 
 var numberWords = map[string]int{
-	"un": 1, "una": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5,
+	"un": 1, "una": 1, "uno": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5,
 	"seis": 6, "siete": 7, "ocho": 8, "nueve": 9, "diez": 10,
 	"once": 11, "doce": 12, "trece": 13, "catorce": 14, "quince": 15,
 	"dieciseis": 16, "diecisiete": 17, "dieciocho": 18, "diecinueve": 19,
-	"veinte": 20, "treinta": 30, "cuarenta": 40, "cincuenta": 50,
+	"veinte": 20, "veintiuno": 21, "veintidos": 22, "veintitres": 23,
+	"veinticuatro": 24, "veinticinco": 25, "veintiseis": 26, "veintisiete": 27,
+	"veintiocho": 28, "veintinueve": 29,
+	"treinta": 30, "cuarenta": 40, "cincuenta": 50,
 	"sesenta": 60, "setenta": 70, "ochenta": 80, "noventa": 90,
-	"cien": 100, "ciento": 100, "doscientos": 200, "trescientos": 300,
+	"cien": 100, "ciento": 100, "doscientos": 200, "trescientos": 300, "mil": 1000,
 }
 
 var foldReplacer = strings.NewReplacer(
@@ -68,6 +72,16 @@ func hasIntent(tokens []string) bool {
 }
 
 var digitDuration = regexp.MustCompile(`(\d+)\s*(segundos|segundo|minutos|minuto|segs|mins)\b`)
+
+func hasUnitToken(tokens []string) bool {
+	for _, t := range tokens {
+		switch t {
+		case "segundos", "segundo", "segs", "minutos", "minuto", "mins":
+			return true
+		}
+	}
+	return false
+}
 
 // parseNumberPhrase suma tokens de número unidos por «y» (p. ej. «treinta y cinco»).
 func parseNumberPhrase(tokens []string) (int, bool) {
@@ -105,9 +119,12 @@ func durationFromTokens(tokens []string) (time.Duration, bool) {
 		if !isMin && !isSec {
 			continue
 		}
-		// La cantidad puede ocupar hasta 3 tokens anteriores («treinta y cinco»):
-		// se prueba primero el ancho mayor para no quedase con «cinco» a secas.
-		for width := 3; width >= 1 && width <= i; width-- {
+		// La cantidad puede ocupar hasta 5 tokens anteriores («doscientos setenta y cinco»):
+		// se prueba primero el ancho mayor para no quedarse con «cinco» a secas.
+		for width := 5; width >= 1; width-- {
+			if width > i {
+				continue
+			}
 			if n, ok := parseNumberPhrase(tokens[i-width : i]); ok {
 				if isMin {
 					return time.Duration(n) * time.Minute, true
@@ -144,6 +161,10 @@ func Parse(transcript string, def, max time.Duration) (Command, error) {
 	dur := def
 	if d, ok := durationFromTokens(tokens); ok {
 		dur = d
+	} else if hasUnitToken(tokens) {
+		// Hay «segundos/minutos» pero ninguna cantidad interpretable: decirlo,
+		// no aplicar la duración por defecto en silencio.
+		return Command{}, ErrUnparsedDuration
 	}
 	if dur < time.Second || (max > 0 && dur > max) {
 		return Command{}, ErrDurationOutOfRange

@@ -18,7 +18,8 @@ import (
 var (
 	ErrBeforeRetention = errors.New("la ventana pedida precede a lo retenido en disco")
 	ErrNoSegments      = errors.New("no hay segmentos para la ventana pedida")
-	ErrInvalidDuration = errors.New("duración de clip no válida")
+	ErrInvalidDuration  = errors.New("duración de clip no válida")
+	ErrWindowNotCovered = errors.New("los segmentos no cubren toda la ventana pedida")
 )
 
 // SegmentRef es lo mínimo que el extractor necesita de cada segmento.
@@ -57,6 +58,19 @@ func Extract(ctx context.Context, ffmpegBin string, segments []SegmentRef, end t
 	}
 	if len(chosen) == 0 {
 		return ErrNoSegments
+	}
+	// Cobertura completa: la ventana entera debe estar contenida sin huecos.
+	// Un clip corto o empalmado en silencio es peor que un error nombrado.
+	if chosen[0].Start.After(windowStart) {
+		return fmt.Errorf("%w: empieza en %s, la ventana en %s", ErrWindowNotCovered, chosen[0].Start.Format("15:04:05"), windowStart.Format("15:04:05"))
+	}
+	for i := 1; i < len(chosen); i++ {
+		if chosen[i].Start.After(chosen[i-1].End().Add(time.Second)) {
+			return fmt.Errorf("%w: hueco entre %s y %s", ErrWindowNotCovered, chosen[i-1].Path, chosen[i].Path)
+		}
+	}
+	if chosen[len(chosen)-1].End().Before(end.Add(-250 * time.Millisecond)) {
+		return fmt.Errorf("%w: lo retenido termina en %s, la ventana en %s", ErrWindowNotCovered, chosen[len(chosen)-1].End().Format("15:04:05"), end.Format("15:04:05"))
 	}
 
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {

@@ -94,6 +94,21 @@ func TestExtractByRemux(t *testing.T) {
 	}
 }
 
+func TestExtractBeyondLastSegmentLeavesNoFile(t *testing.T) {
+	ff := ffmpegPath(t)
+	tmp := t.TempDir()
+	segs := makeSegments(t, tmp)
+	out := filepath.Join(tmp, "clip.mp4")
+	end := segs[len(segs)-1].End().Add(2 * time.Second)
+	err := Extract(context.Background(), ff, segs, end, 3*time.Second, out)
+	if !errors.Is(err, ErrWindowNotCovered) {
+		t.Fatalf("err = %v, quiero ErrWindowNotCovered", err)
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Fatalf("no debía quedar archivo; stat err = %v", statErr)
+	}
+}
+
 func TestExtractBeforeRetentionLeavesNoFile(t *testing.T) {
 	ff := ffmpegPath(t)
 	tmp := t.TempDir()
