@@ -24,7 +24,7 @@ func NewSegmenter(sampleRate int) *Segmenter {
 		hangoverFrames: 35,       // ~700 ms de silencio cierran el enunciado
 		maxFrames:      400,      // ~8 s máximo por enunciado
 		minSamples:     sampleRate * 35 / 100, // ~0,35 s de voz real: una orden corta y rápida no se descarta
-		noiseFloor:     0.005,
+		noiseFloor:     0.001,
 	}
 }
 
@@ -40,12 +40,16 @@ func rms(frame []int16) float64 {
 	return math.Sqrt(sum / float64(len(frame)))
 }
 
+// Los suelos son bajos a propósito: un micrófono de escritorio graba la voz a
+// RMS ~0,01 por frame (medido: p90=0,011 en voz real con este micrófono), así
+// que un suelo de 0,02 dejaría el gate prácticamente sordo. La adaptación al
+// ruido manda; el suelo solo evita disparos con ruido digital casi nulo.
 func (s *Segmenter) speechThreshold() float64 {
-	return math.Max(0.02, s.noiseFloor*4)
+	return math.Max(0.004, s.noiseFloor*3.5)
 }
 
 func (s *Segmenter) silenceThreshold() float64 {
-	return math.Max(0.012, s.noiseFloor*2.5)
+	return math.Max(0.0025, s.noiseFloor*2)
 }
 
 // Process consume un frame y devuelve el enunciado completo cuando termina.
