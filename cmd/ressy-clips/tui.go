@@ -49,6 +49,7 @@ type tuiModel struct {
 	idx      int
 	status   string
 	width    int
+	height   int
 
 	mu       sync.Mutex
 	logs     []string
@@ -250,6 +251,7 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tickCmd()
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
+		m.height = msg.Height
 	case logMsg:
 		if msg.gen != m.generation {
 			return m, m.waitLog() // línea de un hijo anterior (p. ej. tras rearrancar): descartar
