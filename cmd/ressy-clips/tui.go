@@ -36,6 +36,8 @@ func daemonArgs(cfg config.Config, cfgPath string) []string {
 	return args
 }
 
+type tickMsg struct{}
+
 type logMsg struct {
 	text string
 	gen  int
@@ -55,6 +57,7 @@ type tuiModel struct {
 	childDone chan error
 	running  bool
 	generation int
+	frame    int
 	editing  bool
 	editBuf  string
 }
@@ -65,7 +68,11 @@ func initialModel(cfg config.Config, cfgPath, selfPath string) *tuiModel {
 
 func (m *tuiModel) Init() tea.Cmd {
 	m.startChild()
-	return m.waitLog()
+	return tea.Batch(m.waitLog(), tickCmd())
+}
+
+func tickCmd() tea.Cmd {
+	return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
 }
 
 func (m *tuiModel) waitLog() tea.Cmd {
@@ -177,11 +184,18 @@ func (m *tuiModel) modelState() string {
 	return "se descarga solo al arrancar"
 }
 
+func (m *tuiModel) editCursor() string {
+	if m.frame%2 == 0 {
+		return "▌"
+	}
+	return " "
+}
+
 func (m *tuiModel) fieldValue(i int) string {
 	switch i {
 	case fieldClipsDir:
 		if m.editing && m.idx == fieldClipsDir {
-			return m.editBuf + "▌"
+			return m.editBuf + m.editCursor()
 		}
 		return m.cfg.ClipsDir
 	case fieldRetention:
@@ -231,6 +245,9 @@ func clamp(v, lo, hi int) int {
 
 func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tickMsg:
+		m.frame++
+		return m, tickCmd()
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 	case logMsg:
@@ -315,34 +332,6 @@ var (
 	tuiOK      = lipgloss.NewStyle().Foreground(lipgloss.Color("82"))
 	tuiWarn    = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
 )
-
-func (m *tuiModel) View() string {
-	var b strings.Builder
-	b.WriteString(tuiTitle.Render("ressy-clips") + tuiDim.Render("  —  configuración mínima\n\n"))
-	daemonState := tuiWarn.Render("detenido")
-	if m.running {
-		daemonState = tuiOK.Render("corriendo")
-	}
-	fmt.Fprintf(&b, "Daemon: %s   Clips: %s   Modelo whisper: %s\n\n", daemonState, m.clipsState(), m.modelState())
-	for i := 0; i < fieldCount; i++ {
-		cursor := "  "
-		label := fieldLabel(i)
-		if i == m.idx {
-			cursor = tuiCursor.Render("▸ ")
-			label = tuiCursor.Render(label)
-		}
-		fmt.Fprintf(&b, "%s%s: %s\n", cursor, label, m.fieldValue(i))
-	}
-	b.WriteString("\n" + tuiDim.Render("Registro del daemon:") + "\n")
-	m.mu.Lock()
-	for _, line := range m.logs[max(0, len(m.logs)-5):] {
-		b.WriteString(tuiDim.Render(line) + "\n")
-	}
-	m.mu.Unlock()
-	fmt.Fprintf(&b, "\n%s\n", m.status)
-	b.WriteString(tuiDim.Render("↑↓ navegar · ←→ ajustar · Enter escribir ubicación · s guardar y aplicar · q salir") + "\n")
-	return b.String()
-}
 
 func runTUI() int {
 	cfgPath := configPathFromArgs(os.Args[1:])
