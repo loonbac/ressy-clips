@@ -40,6 +40,9 @@ func configPathFromArgs() string {
 
 func main() {
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
+	if len(os.Args) > 1 && os.Args[1] == "tui" {
+		os.Exit(runTUI())
+	}
 	if len(os.Args) > 1 && os.Args[1] == "drive" {
 		if len(os.Args) > 2 && os.Args[2] == "connect" {
 			os.Exit(runDriveConnect(context.Background()))
