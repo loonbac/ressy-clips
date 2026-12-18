@@ -40,6 +40,22 @@ func TestLoadMissingReturnsDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadExpandsTildeInClipsDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"clips_dir":"~/GoogleDrive/Ressy-Clips"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(home, "GoogleDrive", "Ressy-Clips"); cfg.ClipsDir != want {
+		t.Fatalf("ClipsDir = %q, quiero %q", cfg.ClipsDir, want)
+	}
+}
+
 func TestValidateRejectsZeroRetention(t *testing.T) {
 	cfg := Defaults()
 	cfg.RetentionMinutes = 0

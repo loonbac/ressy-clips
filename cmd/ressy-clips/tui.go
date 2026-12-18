@@ -258,7 +258,7 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			case "enter":
 				if strings.TrimSpace(m.editBuf) != "" {
-					m.cfg.ClipsDir = m.editBuf
+					m.cfg.ClipsDir = config.ExpandHome(m.editBuf)
 				}
 				m.editing = false
 				m.status = "ubicación de clips: " + m.cfg.ClipsDir + " · s para aplicar"

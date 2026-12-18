@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -89,7 +90,22 @@ func Load(path string) (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return cfg, fmt.Errorf("interpretar configuración %s: %w", path, err)
 	}
+	cfg.ClipsDir = ExpandHome(cfg.ClipsDir)
 	return cfg, nil
+}
+
+// ExpandHome recorta espacios y expande ~ y ~/ contra el home del usuario:
+// las rutas se consumen por argv (sin shell), así que sin esto una ubicación
+// como ~/GoogleDrive/Ressy-Clips sería una ruta relativa literal.
+func ExpandHome(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "~" {
+		return homeDir()
+	}
+	if strings.HasPrefix(path, "~/") {
+		return filepath.Join(homeDir(), path[2:])
+	}
+	return path
 }
 
 // Save escribe la configuración de forma atómica (temporal + rename).
