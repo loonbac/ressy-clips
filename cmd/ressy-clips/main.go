@@ -19,7 +19,6 @@ import (
 	"github.com/loonbac/ressy-clips/internal/config"
 	"github.com/loonbac/ressy-clips/internal/feedback"
 	"github.com/loonbac/ressy-clips/internal/grammar"
-	"github.com/loonbac/ressy-clips/internal/upload"
 	"github.com/loonbac/ressy-clips/internal/voice"
 )
 
@@ -46,14 +45,6 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "tui" {
 		os.Exit(runTUI())
 	}
-	if len(os.Args) > 1 && os.Args[1] == "drive" {
-		if len(os.Args) > 2 && os.Args[2] == "connect" {
-			os.Exit(runDriveConnect(context.Background()))
-		}
-		fmt.Fprintln(os.Stderr, "uso: ressy-clips drive connect")
-		os.Exit(2)
-	}
-
 	cfgPath := configPathFromArgs(os.Args[1:])
 	cfg, cfgErr := config.Load(cfgPath)
 	if cfgErr != nil {
@@ -79,9 +70,6 @@ func main() {
 	whisperModel := flag.String("whisper-model", cfg.WhisperModel, "modelo GGML para whisper (vacío = ruta por defecto, se descarga si falta)")
 	noVoice := flag.Bool("no-voice", cfg.NoVoice, "no abrir el micrófono")
 	noFeedback := flag.Bool("no-feedback", cfg.NoFeedback, "sin notificación ni tono al detectar/guardar clips")
-	driveRemote := flag.String("drive-remote", cfg.DriveRemote, "remoto rclone para subir clips (vacío = clips locales)")
-	drivePath := flag.String("drive-path", cfg.DrivePath, "carpeta destino en el remoto")
-	rcloneBin := flag.String("rclone-bin", cfg.RcloneBin, "binario rclone")
 	noCapture := flag.Bool("no-capture", false, "no grabar pantalla (solo voz; para pruebas)")
 	smokeClip := flag.Int("smoke-clip-seconds", 0, "si >0: extrae un clip de esa duración al cubrirla y sale (prueba de captura)")
 	flag.Parse()
@@ -126,25 +114,6 @@ func main() {
 		}
 		defer mgr.Stop()
 		go mgr.RunMaintainer(ctx)
-	}
-
-	if *driveRemote != "" {
-		up := &upload.RcloneUploader{Bin: *rcloneBin, Remote: *driveRemote, Dest: *drivePath, Timeout: 15 * time.Minute}
-		go upload.Run(ctx, *clipsDir, up, func(path string, err error) {
-			if err != nil {
-				log.Printf("subida pendiente %s: %v (reintenta en 1 min)", filepath.Base(path), err)
-				return
-			}
-			if *noFeedback {
-				return
-			}
-			actx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			if nerr := feedback.Notify(actx, "Clip subido a tu Drive", filepath.Base(path)); nerr != nil {
-				log.Printf("notificación de subida: %v", nerr)
-			}
-		})
-		log.Printf("subida a Drive activa: %s:%s (el clip local se borra al verificarse)", *driveRemote, *drivePath)
 	}
 
 	// segmentoCubierto dice si la línea de tiempo ya contiene [end-dur, end].

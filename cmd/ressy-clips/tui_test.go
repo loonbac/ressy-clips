@@ -11,11 +11,11 @@ import (
 
 func TestDaemonArgsCarriesConfig(t *testing.T) {
 	cfg := config.Defaults()
-	cfg.DriveRemote = "drive"
+	cfg.ClipsDir = "/mnt/google-drive/Ressy-Clips"
 	cfg.NoVoice = true
 	args := strings.Join(daemonArgs(cfg, "/tmp/c.json"), " ")
-	if !strings.Contains(args, "-drive-remote drive") {
-		t.Fatalf("args sin drive: %s", args)
+	if !strings.Contains(args, "-clips-dir /mnt/google-drive/Ressy-Clips") {
+		t.Fatalf("args sin clips-dir elegido: %s", args)
 	}
 	if !strings.Contains(args, "-no-voice") {
 		t.Fatalf("args sin -no-voice: %s", args)
@@ -23,6 +23,21 @@ func TestDaemonArgsCarriesConfig(t *testing.T) {
 	cfg.NoVoice = false
 	if strings.Contains(strings.Join(daemonArgs(cfg, "/tmp/c.json"), " "), "-no-voice") {
 		t.Fatal("-no-voice no debe aparecer si la voz está activada")
+	}
+}
+
+func TestTUIClipsDirEdit(t *testing.T) {
+	m := initialModel(config.Defaults(), "/tmp/c.json", "/bin/ressy-clips")
+	m.cfg.ClipsDir = "/home/user/GoogleDrive/Ressy-Clip"
+	m.idx = fieldClipsDir
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.editing {
+		t.Fatal("Enter en ubicación debe abrir edición")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.cfg.ClipsDir != "/home/user/GoogleDrive/Ressy-Clips" {
+		t.Fatalf("ubicación = %q", m.cfg.ClipsDir)
 	}
 }
 

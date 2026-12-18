@@ -1,7 +1,9 @@
 package feedback
 
 import (
+	"bytes"
 	"encoding/binary"
+	"image/png"
 	"testing"
 )
 
@@ -30,6 +32,26 @@ func TestOnlySuccessHasSound(t *testing.T) {
 		if _, ok := beepFile(kind); ok {
 			t.Fatalf("kind %v no debe sonar (un solo anuncio sonoro por proceso)", kind)
 		}
+	}
+}
+
+func TestEmbeddedIconIsTransparentPNG512(t *testing.T) {
+	data, err := soundsFS.ReadFile("icon.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := img.Bounds(); b.Dx() != 512 || b.Dy() != 512 {
+		t.Fatalf("icono %dx%d, quiero 512x512", b.Dx(), b.Dy())
+	}
+	if _, _, _, a := img.At(2, 2).RGBA(); a != 0 {
+		t.Fatalf("la esquina debe ser transparente (chroma), alfa=%d", a>>8)
+	}
+	if _, _, _, a := img.At(256, 256).RGBA(); a>>8 != 255 {
+		t.Fatalf("el centro debe ser opaco, alfa=%d", a>>8)
 	}
 }
 

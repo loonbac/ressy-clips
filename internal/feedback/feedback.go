@@ -7,7 +7,9 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -25,7 +27,7 @@ const (
 
 // Notify muestra una notificación del sistema con notify-send.
 func Notify(ctx context.Context, title, body string) error {
-	out, err := exec.CommandContext(ctx, "notify-send", "-a", "ressy-clips", "-i", "camera", "-u", "normal", title, body).CombinedOutput()
+	out, err := exec.CommandContext(ctx, "notify-send", "-a", "ressy-clips", "-i", iconPath(), "-u", "normal", title, body).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("notify-send: %w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -39,8 +41,36 @@ func Notify(ctx context.Context, title, body string) error {
 // Detection solo muestra notificación (aviso inmediato sin sonido) y Error no
 // suena: solo notificación.
 //
-//go:embed sounds/clip.wav
+//go:embed sounds/clip.wav icon.png
 var soundsFS embed.FS
+
+// iconPath materializa el icono incrustado (personaje tras chroma, 512×512 con
+// transparencia) en la caché del usuario para pasarlo a notify-send por ruta.
+func iconPath() string {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "camera"
+	}
+	path := filepath.Join(cache, "ressy-clips", "icon.png")
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	data, err := soundsFS.ReadFile("icon.png")
+	if err != nil {
+		return "camera"
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "camera"
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return "camera"
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return "camera"
+	}
+	return path
+}
 
 func beepFile(kind Kind) (string, bool) {
 	if kind == Success {

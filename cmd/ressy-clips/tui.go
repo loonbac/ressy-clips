@@ -26,8 +26,7 @@ func daemonArgs(cfg config.Config, cfgPath string) []string {
 		"-segment-seconds", strconv.Itoa(cfg.SegmentSeconds),
 		"-framerate", strconv.Itoa(cfg.Framerate), "-bitrate-mbps", strconv.Itoa(cfg.BitrateMbps),
 		"-max-clip-seconds", strconv.Itoa(cfg.MaxClipSeconds), "-default-clip-seconds", strconv.Itoa(cfg.DefaultClipSeconds),
-		"-whisper-bin", cfg.WhisperBin, "-whisper-model", cfg.WhisperModel,
-		"-drive-remote", cfg.DriveRemote, "-drive-path", cfg.DrivePath, "-rclone-bin", cfg.RcloneBin}
+		"-whisper-bin", cfg.WhisperBin, "-whisper-model", cfg.WhisperModel}
 	if cfg.NoVoice {
 		args = append(args, "-no-voice")
 	}
@@ -41,8 +40,6 @@ type logMsg struct {
 	text string
 	gen  int
 }
-type driveDoneMsg struct{ err error }
-
 type tuiModel struct {
 	cfg      config.Config
 	cfgPath  string
@@ -58,6 +55,8 @@ type tuiModel struct {
 	childDone chan error
 	running  bool
 	generation int
+	editing  bool
+	editBuf  string
 }
 
 func initialModel(cfg config.Config, cfgPath, selfPath string) *tuiModel {
@@ -148,7 +147,7 @@ func (m *tuiModel) restartChild() {
 }
 
 const (
-	fieldDrive = iota
+	fieldClipsDir = iota
 	fieldRetention
 	fieldDefaultClip
 	fieldVoice
@@ -163,11 +162,8 @@ func toggle(b bool) string {
 	return "no"
 }
 
-func (m *tuiModel) driveState() string {
-	if m.cfg.DriveRemote == "" {
-		return "sin conectar"
-	}
-	return "conectado (" + m.cfg.DriveRemote + ":" + m.cfg.DrivePath + ")"
+func (m *tuiModel) clipsState() string {
+	return m.cfg.ClipsDir
 }
 
 func (m *tuiModel) modelState() string {
@@ -183,8 +179,11 @@ func (m *tuiModel) modelState() string {
 
 func (m *tuiModel) fieldValue(i int) string {
 	switch i {
-	case fieldDrive:
-		return m.driveState()
+	case fieldClipsDir:
+		if m.editing && m.idx == fieldClipsDir {
+			return m.editBuf + "▌"
+		}
+		return m.cfg.ClipsDir
 	case fieldRetention:
 		return fmt.Sprintf("%d min", m.cfg.RetentionMinutes)
 	case fieldDefaultClip:
@@ -199,7 +198,7 @@ func (m *tuiModel) fieldValue(i int) string {
 
 func fieldLabel(i int) string {
 	return []string{
-		"Google Drive (Enter para conectar)",
+		"Ubicación de los clips (Enter para escribir)",
 		"Retención de captura",
 		"Clip por defecto",
 		"Voz activada",
@@ -251,16 +250,32 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.mu.Unlock()
 		return m, m.waitLog()
-	case driveDoneMsg:
-		if loaded, err := config.Load(m.cfgPath); err == nil {
-			m.cfg = loaded
-		}
-		if msg.err != nil {
-			m.status = "Drive: " + msg.err.Error()
-		} else {
-			m.status = "Drive conectado · s para aplicar"
-		}
 	case tea.KeyMsg:
+		if m.editing {
+			switch msg.String() {
+			case "ctrl+c":
+				m.stopChild()
+				return m, tea.Quit
+			case "enter":
+				if strings.TrimSpace(m.editBuf) != "" {
+					m.cfg.ClipsDir = m.editBuf
+				}
+				m.editing = false
+				m.status = "ubicación de clips: " + m.cfg.ClipsDir + " · s para aplicar"
+			case "esc":
+				m.editing = false
+			case "backspace":
+				r := []rune(m.editBuf)
+				if len(r) > 0 {
+					m.editBuf = string(r[:len(r)-1])
+				}
+			default:
+				if msg.Type == tea.KeyRunes {
+					m.editBuf += string(msg.Runes)
+				}
+			}
+			return m, nil
+		}
 		switch msg.String() {
 		case "q", "ctrl+c":
 			m.stopChild()
@@ -274,12 +289,9 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "right", "l":
 			m.adjust(1)
 		case "enter":
-			if m.idx == fieldDrive {
-				if m.cfg.DriveRemote == "" {
-					cmd := exec.Command(m.selfPath, "drive", "connect")
-					return m, tea.ExecProcess(cmd, func(err error) tea.Msg { return driveDoneMsg{err} })
-				}
-				m.status = "Drive ya conectado"
+			if m.idx == fieldClipsDir {
+				m.editing = true
+				m.editBuf = m.cfg.ClipsDir
 			} else {
 				m.adjust(1)
 			}
@@ -307,16 +319,11 @@ var (
 func (m *tuiModel) View() string {
 	var b strings.Builder
 	b.WriteString(tuiTitle.Render("ressy-clips") + tuiDim.Render("  —  configuración mínima\n\n"))
-	drive := m.driveState()
-	driveStyle := tuiWarn
-	if m.cfg.DriveRemote != "" {
-		driveStyle = tuiOK
-	}
 	daemonState := tuiWarn.Render("detenido")
 	if m.running {
 		daemonState = tuiOK.Render("corriendo")
 	}
-	fmt.Fprintf(&b, "Daemon: %s   Drive: %s   Modelo whisper: %s\n\n", daemonState, driveStyle.Render(drive), m.modelState())
+	fmt.Fprintf(&b, "Daemon: %s   Clips: %s   Modelo whisper: %s\n\n", daemonState, m.clipsState(), m.modelState())
 	for i := 0; i < fieldCount; i++ {
 		cursor := "  "
 		label := fieldLabel(i)
@@ -333,7 +340,7 @@ func (m *tuiModel) View() string {
 	}
 	m.mu.Unlock()
 	fmt.Fprintf(&b, "\n%s\n", m.status)
-	b.WriteString(tuiDim.Render("↑↓ navegar · ←→ ajustar · Enter conectar Drive · s guardar y aplicar · q salir") + "\n")
+	b.WriteString(tuiDim.Render("↑↓ navegar · ←→ ajustar · Enter escribir ubicación · s guardar y aplicar · q salir") + "\n")
 	return b.String()
 }
 
