@@ -6,6 +6,7 @@ package capture
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -17,6 +18,11 @@ import (
 	"sync"
 	"time"
 )
+
+// ErrCaptureDied indica que un proceso hijo de captura terminó tras Start:
+// la línea de tiempo deja de ser fiable y hay que decirlo, no seguir podando
+// ni extrayendo clips de un buffer muerto.
+var ErrCaptureDied = errors.New("proceso de captura terminado")
 
 // Config reúne las rutas de binarios y los parámetros de captura.
 type Config struct {
@@ -81,6 +87,10 @@ type Manager struct {
 	wf      *exec.Cmd
 	ffm     *exec.Cmd
 	stopped bool
+
+	wfDone    chan struct{}
+	ffDone    chan struct{}
+	failedErr error
 
 	mu        sync.Mutex
 	durations map[string]time.Duration
@@ -155,6 +165,8 @@ func (m *Manager) Start(ctx context.Context) error {
 		return fmt.Errorf("arrancar ffmpeg segmentador: %w", err)
 	}
 	r.Close()
+	m.ffDone = make(chan struct{})
+	go m.watch("ffmpeg segmentador", m.ffm, m.ffDone)
 
 	m.wf = exec.CommandContext(ctx, m.cfg.RecorderBin, m.recorderArgs()...)
 	m.wf.Stdout = w
@@ -162,12 +174,33 @@ func (m *Manager) Start(ctx context.Context) error {
 	if err := m.wf.Start(); err != nil {
 		w.Close()
 		m.ffm.Process.Kill()
-		m.ffm.Wait()
+		<-m.ffDone
 		return fmt.Errorf("arrancar grabador de pantalla (%s): %w", m.cfg.RecorderBin, err)
 	}
+	m.wfDone = make(chan struct{})
+	go m.watch("grabador de pantalla", m.wf, m.wfDone)
 	w.Close()
 	log.Printf("captura iniciada en %s (salida %q, segmentos de %ds)", m.runDir, m.cfg.Output, m.cfg.SegmentSeconds)
 	return nil
+}
+
+// watch espera a un proceso hijo y registra su muerte si no es un cierre ordenado.
+func (m *Manager) watch(name string, cmd *exec.Cmd, done chan struct{}) {
+	err := cmd.Wait()
+	close(done)
+	m.noteExit(name, err)
+}
+
+func (m *Manager) noteExit(name string, err error) {
+	m.mu.Lock()
+	if m.stopped || m.failedErr != nil {
+		m.mu.Unlock()
+		return
+	}
+	m.failedErr = fmt.Errorf("%w: %s (%v)", ErrCaptureDied, name, err)
+	failed := m.failedErr
+	m.mu.Unlock()
+	log.Printf("captura caída: %v", failed)
 }
 
 // RunDir devuelve el directorio de la corrida en curso.
@@ -178,25 +211,21 @@ func (m *Manager) Stop() {
 	m.mu.Lock()
 	m.stopped = true
 	m.mu.Unlock()
-	if m.wf != nil && m.wf.Process != nil {
+	if m.wf != nil && m.wf.Process != nil && m.wfDone != nil {
 		m.wf.Process.Signal(os.Interrupt)
-		done := make(chan error, 1)
-		go func() { done <- m.wf.Wait() }()
 		select {
-		case <-done:
+		case <-m.wfDone:
 		case <-time.After(5 * time.Second):
 			m.wf.Process.Kill()
-			<-done
+			<-m.wfDone
 		}
 	}
-	if m.ffm != nil && m.ffm.Process != nil {
-		done := make(chan error, 1)
-		go func() { done <- m.ffm.Wait() }()
+	if m.ffm != nil && m.ffm.Process != nil && m.ffDone != nil {
 		select {
-		case <-done:
+		case <-m.ffDone:
 		case <-time.After(5 * time.Second):
 			m.ffm.Process.Kill()
-			<-done
+			<-m.ffDone
 		}
 	}
 }
@@ -226,6 +255,12 @@ func (m *Manager) probeDuration(ctx context.Context, path string) (time.Duration
 // Segments devuelve los segmentos cerrados ya situados en la línea de tiempo.
 // El segmento que se está escribiendo se excluye: su duración aún no es estable.
 func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
+	m.mu.Lock()
+	failed := m.failedErr
+	m.mu.Unlock()
+	if failed != nil {
+		return nil, failed
+	}
 	entries, err := os.ReadDir(m.runDir)
 	if err != nil {
 		return nil, fmt.Errorf("listar segmentos: %w", err)
