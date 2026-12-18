@@ -25,6 +25,17 @@ type Command struct {
 	Raw      string
 }
 
+// isWakeToken acepta el nombre exacto y sus deformaciones frecuentes de ASR
+// (con la voz entrecortada, p. ej. riéndose, «Ressy» llega como «rechi»):
+// distancia <=2 a «ressy» o a «resi». La palabra aislada no clipea: sin
+// intención de clip en el mismo enunciado no hay orden.
+func isWakeToken(t string) bool {
+	if wakeTokens[t] {
+		return true
+	}
+	return levenshtein(t, "ressy") <= 2 || levenshtein(t, "resi") <= 2
+}
+
 var wakeTokens = map[string]bool{
 	"ressy": true,
 	"resy":  true, // variantes frecuentes de transcripción
@@ -185,7 +196,7 @@ func Parse(transcript string, def, max time.Duration) (Command, error) {
 	tokens := strings.Fields(normalize(transcript))
 	wake := false
 	for _, t := range tokens {
-		if wakeTokens[t] {
+		if isWakeToken(t) {
 			wake = true
 			break
 		}

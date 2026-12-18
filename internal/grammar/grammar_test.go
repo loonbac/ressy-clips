@@ -31,6 +31,8 @@ func TestParse(t *testing.T) {
 		{"voz real: 1 minuto", "Reci, clipe a 1 minuto", time.Minute, nil},
 		{"e2e: lipe sin c inicial", "Reci, lipe a esto", 30 * time.Second, nil},
 		{"e2e: plipe con p por c", "Resi, plipe a 40 segundos", 40 * time.Second, nil},
+		{"rechi deformado (risa)", "Rechi, clipea esto", 30 * time.Second, nil},
+		{"gracias no es wake", "gracias, clipea esto", 0, ErrNoWake},
 		{"sin wake", "saca un clip de 40 segundos", 0, ErrNoWake},
 		{"sin intención", "Ressy, qué hora es", 0, ErrNoIntent},
 		{"sobre el tope", "ressy clipea 10 minutos", 0, ErrDurationOutOfRange},
