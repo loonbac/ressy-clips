@@ -23,7 +23,7 @@ func NewSegmenter(sampleRate int) *Segmenter {
 	return &Segmenter{
 		hangoverFrames: 35,       // ~700 ms de silencio cierran el enunciado
 		maxFrames:      400,      // ~8 s máximo por enunciado
-		minSamples:     sampleRate / 2,
+		minSamples:     sampleRate * 35 / 100, // ~0,35 s de voz real: una orden corta y rápida no se descarta
 		noiseFloor:     0.005,
 	}
 }
