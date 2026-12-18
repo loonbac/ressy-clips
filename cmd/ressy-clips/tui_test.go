@@ -41,6 +41,18 @@ func TestTUIClipsDirEdit(t *testing.T) {
 	}
 }
 
+func TestViewGrokStyleWithSpinner(t *testing.T) {
+	m := initialModel(config.Defaults(), "/tmp/c.json", "/bin/ressy-clips")
+	m.running = true
+	m.frame = 0
+	view := m.View()
+	for _, want := range []string{"ressy-clips", "⠋", "Ubicación de los clips", "1080p60"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("view sin %q:\n%s", want, view)
+		}
+	}
+}
+
 func TestTUIAdjustRetentionAndToggle(t *testing.T) {
 	m := initialModel(config.Defaults(), "/tmp/c.json", "/bin/ressy-clips")
 	before := m.cfg.RetentionMinutes
