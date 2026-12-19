@@ -538,21 +538,14 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 					fastOK := wakeDist < wakeConfirmMaxDist && wakeOffMs <= wakeFastPathMaxMs &&
 						plateauMean <= fastPlateauMax && width28 >= fastWidth28Min &&
 						strictCommand(text)
-					// Verificadores sobre el subsegmento desde el wake (sin el habla
-					// previa mezclada): en los dumps medidos parsean menos basura
-					// que sobre el enunciado entero. En vía rápida se transcriben
-					// una sola vez de forma síncrona para decidir el gate de texto
-					// sin sesgo (sin repetir en un bloque de registro posterior).
+					// Las pasadas sin sesgo que deciden el gate transcriben el
+					// enunciado COMPLETO. Recortar desde wakeOffset parte la frase
+					// cuando el offset es un falso mínimo del DTW (medido: órdenes
+					// reales como «Resy, clipea esto.» llegaban a whisper como
+					// «¡Esto!»/«¡Suscríbete!» sobre el recorte). En vía rápida se
+					// transcriben una sola vez de forma síncrona para decidir el
+					// gate de texto sin sesgo (sin repetir en un bloque posterior).
 					verifSamples := samples
-					if wakeOff > 0 && wakeOff < len(samples) {
-						endTrim := wakeOff + 4*DefaultSampleRate
-						if endTrim > len(samples) {
-							endTrim = len(samples)
-						}
-						sub := append([]int16(nil), samples[wakeOff:endTrim]...)
-						normalizeUtterance(sub)
-						verifSamples = sub
-					}
 					if !fastOK {
 						neutralText, noPromptText := "", ""
 						if ct, ok := tr.(ConfirmTranscriber); ok {
