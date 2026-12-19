@@ -155,34 +155,42 @@ func Extract(ctx context.Context, ffmpegBin string, segments []SegmentRef, end t
 	// keyframe (empieza en 3,514 s) mientras el audio se rebaseaba a 0 (inicio
 	// congelado y A/V desincronizado); con -ss de entrada el corte arranca en
 	// el keyframe previo y puede perder el final. Concatenando los segmentos
-	// completos que cubren la ventana, ambas pistas nacen alineadas (medido:
-	// video=0,000 audio=0,020) y la ventana queda entera contenida, redondeada
-	// a límites de segmento (<=1 segmento extra por lado; 2 s por defecto).
-	args := []string{"-hide_banner", "-loglevel", "error", "-y",
-		"-f", "concat", "-safe", "0", "-i", listFile}
+	// completos que cubren la ventana, ambas pistas nacen alineadas y la ventana
+	// queda entera contenida, redondeada a límites de segmento.
+	var args []string
 	if audioListFile != "" {
-		// Alineación A/V por itsoffset: el primer segmento de audio puede
-		// empezar antes o después que el primer video elegido. Medido en
-		// ffmpeg 9.0.2 (testsrc + tono en bucle): un itsoffset POSITIVO en la
-		// entrada de audio retrasa su contenido (tono local 0,7 s → 0,9 s con
-		// +0,2) y uno NEGATIVO lo adelanta (→ 0,5 s con -0,2; el contenedor
-		// arranca en 0 y el primer tramo se recorta). El audio local 0 es el
-		// reloj de pared A0, así que su contenido en t debe caer en
-		// A0 + t − V0: itsoffset = A0 − V0 justo antes de la entrada de audio.
-		// En ambos signos el evento queda alineado con el video (<0,01 s).
-		videoInput := []string{"-f", "concat", "-safe", "0", "-i", listFile}
-		audioInput := []string{"-f", "concat", "-safe", "0", "-i", audioListFile}
-		delta := chosen[0].AudioStart.Sub(chosen[0].Start)
-		if delta != 0 {
-			audioInput = append([]string{"-itsoffset", formatOffset(delta)}, audioInput...)
+		// Alineación A/V por recorte exacto de audio (sin itsoffset: itsoffset
+		// negativo con -c copy no recorta la cabeza y deja el audio adelantado;
+		// además el audio es PCM para evitar deriva de priming AAC, ver capture).
+		// head = V0-A0: cuánto empieza el audio antes que el video elegido.
+		v0 := chosen[0].Start
+		vend := chosen[len(chosen)-1].End()
+		a0 := chosen[0].AudioStart
+		head := v0.Sub(a0)
+		span := vend.Sub(v0)
+		var afilter string
+		if head >= 0 {
+			// Audio arranca antes o justo: recortar la cabeza hasta V0 y tomar
+			// exactamente el tramo del video.
+			afilter = fmt.Sprintf("atrim=start=%.3f:end=%.3f,asetpts=PTS-STARTPTS", head.Seconds(), (head + span).Seconds())
+		} else {
+			// Audio arranca después: rellenar el hueco inicial con silencio.
+			// Redondeo a ms (≤0,5 ms de error), único formato entero que acepta adelay.
+			delayMS := int((-head).Round(time.Millisecond) / time.Millisecond)
+			afilter = fmt.Sprintf("adelay=%d:all=1,atrim=end=%.3f,asetpts=PTS-STARTPTS", delayMS, span.Seconds())
 		}
-		args = append([]string{"-hide_banner", "-loglevel", "error", "-y"}, videoInput...)
-		args = append(args, audioInput...)
-		args = append(args, "-map", "0:v", "-map", "1:a", "-c", "copy",
-			"-movflags", "+faststart", tmpPath)
+		args = []string{"-hide_banner", "-loglevel", "error", "-y",
+			"-f", "concat", "-safe", "0", "-i", listFile,
+			"-f", "concat", "-safe", "0", "-i", audioListFile,
+			"-map", "0:v", "-map", "1:a",
+			"-af", afilter,
+			"-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+			"-movflags", "+faststart", tmpPath}
 	} else {
-		args = append(args, "-c", "copy",
-			"-movflags", "+faststart", tmpPath)
+		args = []string{"-hide_banner", "-loglevel", "error", "-y",
+			"-f", "concat", "-safe", "0", "-i", listFile,
+			"-c", "copy",
+			"-movflags", "+faststart", tmpPath}
 	}
 	out, err := exec.CommandContext(ctx, ffmpegBin, args...).CombinedOutput()
 	if err != nil {
@@ -193,12 +201,6 @@ func Extract(ctx context.Context, ffmpegBin string, segments []SegmentRef, end t
 		return err
 	}
 	return nil
-}
-
-// formatOffset formatea una duración como segundos con 3 decimales para
-// -itsoffset.
-func formatOffset(d time.Duration) string {
-	return fmt.Sprintf("%.3f", d.Seconds())
 }
 
 func videoPaths(chosen []SegmentRef) []string {
