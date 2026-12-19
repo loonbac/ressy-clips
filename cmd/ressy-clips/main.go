@@ -243,12 +243,18 @@ func main() {
 				log.Printf("micrófono no disponible, voz desactivada: %v", err)
 			} else {
 				log.Printf("escuchando órdenes («Ressy, clipea esto»…)")
+				var dedupe orderDedupe
 				go voice.Run(ctx, frames, tr, func(end time.Time, transcript string) {
 					cmd, err := grammar.Parse(transcript, time.Duration(live.defaultSecs.Load())*time.Second, time.Duration(live.maxSecs.Load())*time.Second)
 					if err != nil {
 						log.Printf("orden ignorada (%v): %q", err, transcript)
 						return
 					}
+					if !dedupe.allowFor(end, cmd.Duration) {
+						log.Printf("orden repetida ignorada (misma duración %s dentro de %s): %q", cmd.Duration, dedupeWindow, transcript)
+						return
+					}
+					dedupe.mark(end, cmd.Duration)
 					announce(feedback.Detection, "Clip en camino", fmt.Sprintf("Orden detectada: extrayendo %s…", cmd.Duration))
 					go func() {
 						out, err := extractAt(end, cmd.Duration)

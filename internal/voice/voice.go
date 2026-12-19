@@ -575,6 +575,11 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 							text = confirmed
 						}
 					} else {
+						// Vía rápida: la pasada neutra basta si ya trae el verbo de
+						// clip. Solo cuando no lo trae se corre la segunda pasada
+						// (sin prompt, mismo modelo small ~5,6 s): así una orden real
+						// se acepta en un solo ASR de confirmación (~5,6 s) y el
+						// rechazo no paga dos pasadas cuando la neutra ya descarta.
 						neutralText, noPromptText := "", ""
 						if ct, ok := tr.(ConfirmTranscriber); ok {
 							var nErr error
@@ -583,11 +588,13 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 								log.Printf("verificación trim neutral: %v", nErr)
 								neutralText = ""
 							}
-							var npErr error
-							noPromptText, npErr = ct.TranscribeNoPrompt(ctx, verifSamples, DefaultSampleRate)
-							if npErr != nil {
-								log.Printf("verificación trim sin prompt: %v", npErr)
-								noPromptText = ""
+							if !hasClipVerbInUnbiasedText(neutralText) {
+								var npErr error
+								noPromptText, npErr = ct.TranscribeNoPrompt(ctx, verifSamples, DefaultSampleRate)
+								if npErr != nil {
+									log.Printf("verificación trim sin prompt: %v", npErr)
+									noPromptText = ""
+								}
 							}
 						}
 						if fastAccept(text, neutralText, noPromptText, wakeDist, wakeOffMs, plateauMean, width28) {

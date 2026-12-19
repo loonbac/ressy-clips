@@ -374,9 +374,9 @@ func (c *countingConfirmTranscriber) TranscribeNoPrompt(ctx context.Context, s [
 }
 
 func TestRunFastPathAcceptsWithClipVerbInUnbiasedPass(t *testing.T) {
-	// La vía rápida transcribe de forma síncrona las pasadas sin sesgo y
-	// acepta solo si alguna conserva un verbo de clip. Aquí la neutra trae
-	// «Recyclipea»; no hay segunda transcripción para registro.
+	// La vía rápida transcribe de forma síncrona la pasada neutra y acepta si
+	// conserva un verbo de clip. Con verbo en la neutra, la segunda pasada no
+	// se corre: el usuario espera un solo ASR (~5,6 s) en vez de dos (~11 s).
 	ct := &countingConfirmTranscriber{
 		primary:  "Ressy, clipea esto.",
 		neutral:  "Recyclipea esto.",
@@ -389,8 +389,28 @@ func TestRunFastPathAcceptsWithClipVerbInUnbiasedPass(t *testing.T) {
 	ct.mu.Lock()
 	n, np := ct.neutralCalls, ct.noPromptCalls
 	ct.mu.Unlock()
+	if n != 1 || np != 0 {
+		t.Fatalf("con verbo en la neutra la vía rápida no debe pagar la segunda pasada: neutral=%d noPrompt=%d", n, np)
+	}
+}
+
+// Si la pasada neutra no trae verbo, la segunda (sin prompt) sí se corre y
+// puede confirmar la orden: el corto-circuito no debe perder ese caso.
+func TestRunFastPathFallsBackToNoPromptWhenNeutralLacksVerb(t *testing.T) {
+	ct := &countingConfirmTranscriber{
+		primary:  "Ressy, clipea esto.",
+		neutral:  "(música)",
+		noPrompt: "Recyclipea esto.",
+	}
+	called, text := runOneUtterance(t, ct, speechLikeFrames(t))
+	if !called || text != "Ressy, clipea esto." {
+		t.Fatalf("la segunda pasada con verbo debe confirmar: called=%v text=%q", called, text)
+	}
+	ct.mu.Lock()
+	n, np := ct.neutralCalls, ct.noPromptCalls
+	ct.mu.Unlock()
 	if n != 1 || np != 1 {
-		t.Fatalf("la verificación trim de la vía rápida debe transcribir una vez cada pasada: neutral=%d noPrompt=%d", n, np)
+		t.Fatalf("sin verbo en la neutra debe correr la segunda pasada: neutral=%d noPrompt=%d", n, np)
 	}
 }
 
