@@ -455,17 +455,31 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 					fastOK := wakeDist < wakeConfirmMaxDist && wakeOffMs <= wakeFastPathMaxMs &&
 						plateauMean <= fastPlateauMax && width28 >= fastWidth28Min &&
 						strictCommand(text)
+					// Verificadores sobre el subsegmento desde el wake (sin el habla
+					// previa mezclada): en los dumps medidos parsean menos basura
+					// que sobre el enunciado entero. En vía rápida solo se registran
+					// (goroutine, sin bloquear aceptación ni sonido).
+					verifSamples := samples
+					if wakeOff > 0 && wakeOff < len(samples) {
+						endTrim := wakeOff + 4*DefaultSampleRate
+						if endTrim > len(samples) {
+							endTrim = len(samples)
+						}
+						sub := append([]int16(nil), samples[wakeOff:endTrim]...)
+						normalizeUtterance(sub)
+						verifSamples = sub
+					}
 					if !fastOK {
 						neutralText, noPromptText := "", ""
 						if ct, ok := tr.(ConfirmTranscriber); ok {
 							var nErr error
-							neutralText, nErr = ct.TranscribeNeutral(ctx, samples, DefaultSampleRate)
+							neutralText, nErr = ct.TranscribeNeutral(ctx, verifSamples, DefaultSampleRate)
 							if nErr != nil {
 								log.Printf("confirmación neutral: %v", nErr)
 								neutralText = ""
 							}
 							var npErr error
-							noPromptText, npErr = ct.TranscribeNoPrompt(ctx, samples, DefaultSampleRate)
+							noPromptText, npErr = ct.TranscribeNoPrompt(ctx, verifSamples, DefaultSampleRate)
 							if npErr != nil {
 								log.Printf("confirmación sin prompt: %v", npErr)
 								noPromptText = ""
@@ -483,6 +497,20 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 						} else {
 							text = confirmed
 						}
+					} else if ct, ok := tr.(ConfirmTranscriber); ok {
+						go func() {
+							neutralText, nErr := ct.TranscribeNeutral(ctx, verifSamples, DefaultSampleRate)
+							if nErr != nil {
+								log.Printf("verificación trim neutral: %v", nErr)
+								neutralText = ""
+							}
+							noPromptText, npErr := ct.TranscribeNoPrompt(ctx, verifSamples, DefaultSampleRate)
+							if npErr != nil {
+								log.Printf("verificación trim sin prompt: %v", npErr)
+								noPromptText = ""
+							}
+							log.Printf("verificación trim (solo registro): neutral=%q noprompt=%q", neutralText, noPromptText)
+						}()
 					}
 					if dumpEnabled {
 						name := candidateDumpFilename(time.Now(), outcome, wakeDist, wakeOffMs)

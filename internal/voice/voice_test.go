@@ -342,6 +342,7 @@ type countingConfirmTranscriber struct {
 	noPrompt      string
 	neutralCalls  int
 	noPromptCalls int
+	gate          chan struct{} // si no es nil, los verificadores bloquean hasta cerrarlo
 }
 
 func (c *countingConfirmTranscriber) Transcribe(ctx context.Context, s []int16, sr int) (string, error) {
@@ -351,6 +352,9 @@ func (c *countingConfirmTranscriber) TranscribeNeutral(ctx context.Context, s []
 	c.mu.Lock()
 	c.neutralCalls++
 	c.mu.Unlock()
+	if c.gate != nil {
+		<-c.gate
+	}
 	if c.neutral != "" {
 		return c.neutral, nil
 	}
@@ -360,26 +364,40 @@ func (c *countingConfirmTranscriber) TranscribeNoPrompt(ctx context.Context, s [
 	c.mu.Lock()
 	c.noPromptCalls++
 	c.mu.Unlock()
+	if c.gate != nil {
+		<-c.gate
+	}
 	if c.noPrompt != "" {
 		return c.noPrompt, nil
 	}
 	return "(ruido)", nil
 }
 
-func TestRunSkipsVerifiersWhenFastPathAccepts(t *testing.T) {
-	// Ruta rápida: dist<28, offset pequeño y orden estricta => acepta sin
-	// correr ningún verificador (evita la latencia de los dos subprocesos).
-	ct := &countingConfirmTranscriber{primary: "Resy, saca un clip."}
+func TestRunFastPathAcceptsWithoutWaitingVerifiers(t *testing.T) {
+	// Ruta rápida: acepta sin esperar a los verificadores. Estos corren en
+	// segundo plano solo para registro (verificación trim): con la puerta
+	// cerrada el handler ya fue llamado mientras el verificador sigue bloqueado.
+	gate := make(chan struct{})
+	ct := &countingConfirmTranscriber{primary: "Resy, saca un clip.", gate: gate}
 	called, text := runOneUtterance(t, ct, speechLikeFrames(t))
 	if !called || text != "Resy, saca un clip." {
 		t.Fatalf("la ruta rápida debía aceptar: called=%v text=%q", called, text)
 	}
-	ct.mu.Lock()
-	n, np := ct.neutralCalls, ct.noPromptCalls
-	ct.mu.Unlock()
-	if n != 0 || np != 0 {
-		t.Fatalf("la ruta rápida no debe invocar verificadores: neutral=%d noPrompt=%d", n, np)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		ct.mu.Lock()
+		n := ct.neutralCalls
+		ct.mu.Unlock()
+		if n >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(gate)
+			t.Fatal("la verificación trim en segundo plano nunca entró al verificador neutral")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
+	close(gate) // libera la goroutine de registro
 }
 
 func TestRunInvokesVerifiersWhenFastPathFailsAndAuditAccepts(t *testing.T) {
