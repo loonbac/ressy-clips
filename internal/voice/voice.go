@@ -40,6 +40,18 @@ const (
 	wakeConfirmMaxDist = 28.0
 	nearMissMaxDist    = 26.0
 	wakeFastPathMaxMs  = 1500
+	// fastPlateauMax y fastWidth28Min exigen que el valle de distancia del
+	// wake sea sostenido (no un dip estrecho). Medido sobre grabaciones
+	// reales del dueño (limpias y con ruido SNR 10/5 dB): width28 3-6,
+	// plateauMean 19.8-28.4. Negativos reales (hum, carraspera, ambiente):
+	// width28==0 y plateauMean 31.5-37.2 (margen >=2.0). Los proxies
+	// pitch-shift +/-20% se solapan parcialmente (limitación declarada:
+	// proxy débil, no otro hablante real). Se eligen W=2, P=29.5 para
+	// margen sobre negativos reales sin rechazar positivos limpios/noisy.
+	fastPlateauMax  = 29.5
+	fastWidth28Min  = 2
+	fastMaxTokens   = 8
+	fastMaxNonCmdTk = 1
 )
 
 // collapseRepeatedSentences colapsa frases idénticas consecutivas: el ASR
@@ -75,9 +87,67 @@ func collapseRepeatedSentences(text string) string {
 	return out
 }
 
+func isCommandToken(t string) bool {
+	if grammar.IsStrictWakeToken(t) {
+		return true
+	}
+	switch t {
+	case "clipea", "clipe", "saca", "clip", "un", "una", "esto", "eso",
+		"segundos", "segundo", "minuto", "minutos":
+		return true
+	}
+	// Números en palabras (rango de la gramática) y dígitos.
+	numberWords := map[string]bool{
+		"uno": true, "dos": true, "tres": true, "cuatro": true, "cinco": true,
+		"seis": true, "siete": true, "ocho": true, "nueve": true, "diez": true,
+		"once": true, "doce": true, "trece": true, "catorce": true, "quince": true,
+		"dieciseis": true, "diecisiete": true, "dieciocho": true, "diecinueve": true,
+		"veinte": true, "treinta": true, "cuarenta": true, "cincuenta": true, "sesenta": true,
+	}
+	if numberWords[t] {
+		return true
+	}
+	if t == "" {
+		return false
+	}
+	n := 0
+	for i := 0; i < len(t); i++ {
+		if t[i] < '0' || t[i] > '9' {
+			return false
+		}
+		n = n*10 + int(t[i]-'0')
+	}
+	return n >= 1 && n <= 300
+}
+
+// textPurityOK rechaza textos donde la transcripción arrastra palabras ajenas
+// a una orden de clip (p. ej. habla de TV absorbida por el prompt sesgado).
+// El FP medido ("Ressy, clipea un minuto de lovi") tiene 2 tokens no-comando
+// ({de,lovi}) y queda fuera con límite <=1. Tradeoff: una orden real seguida
+// de habla extra en el mismo enunciado ("... por favor" = 2 tokens) también se
+// rechazaría; <=1 se elige porque el FP real tiene 2 y los comandos reales
+// observados son cortos. El conteo es sobre tokens normalizados.
+func textPurityOK(text string) bool {
+	tokens := grammar.NormalizeTokens(text)
+	if len(tokens) == 0 || len(tokens) > fastMaxTokens {
+		return false
+	}
+	nonCmd := 0
+	for _, t := range tokens {
+		if !isCommandToken(t) {
+			nonCmd++
+			if nonCmd > fastMaxNonCmdTk {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // strictCommand exige en el texto primario una orden explícita: un verbo de
 // clip («clipea», «clipe» o «saca») como token, y el nombre «Ressy» (variante a
 // distancia Damerau-Levenshtein <=2) en el mismo texto, salvo con «saca».
+// Además exige pureza de texto (sin palabras ajenas arrastradas por el ASR).
 func strictCommand(text string) bool {
 	tokens := grammar.NormalizeTokens(text)
 	hasVerb := false
@@ -94,6 +164,9 @@ func strictCommand(text string) bool {
 	if !hasVerb {
 		return false
 	}
+	if !textPurityOK(text) {
+		return false
+	}
 	if verbIsSaca {
 		return true
 	}
@@ -106,16 +179,19 @@ func strictCommand(text string) bool {
 }
 
 // confirmOrder acepta una orden con aceptación por capas: el primario debe
-// parsear. Ruta rápida: distancia <28, wake dentro de los primeros 1500 ms y
-// texto primario con orden estricta (verbo de clip + nombre o «saca»). Ruta de
-// auditoría: distancia <26 y AMBOS verificadores parsean con la misma duración
-// que el primario. Devuelve el texto confirmado o "" si no se confirma.
-func confirmOrder(primaryText, neutralText, noPromptText string, wakeDist float64, wake bool, wakeOffsetMs int, def, max time.Duration) string {
+// parsear. Ruta rápida: distancia <28, wake dentro de los primeros 1500 ms,
+// valle acústico sostenido (plateauMean/width28) y texto primario con orden
+// estricta (verbo de clip + nombre o «saca», y texto puro). Ruta de auditoría:
+// distancia <26 y AMBOS verificadores parsean con la misma duración que el
+// primario. Devuelve el texto confirmado o "" si no se confirma.
+func confirmOrder(primaryText, neutralText, noPromptText string, wakeDist float64, wake bool, wakeOffsetMs int, plateauMean float64, width28 int, def, max time.Duration) string {
 	primary, err := grammar.Parse(primaryText, def, max)
 	if err != nil {
 		return ""
 	}
-	if wakeDist < wakeConfirmMaxDist && wakeOffsetMs <= wakeFastPathMaxMs && strictCommand(primaryText) {
+	if wakeDist < wakeConfirmMaxDist && wakeOffsetMs <= wakeFastPathMaxMs &&
+		plateauMean <= fastPlateauMax && width28 >= fastWidth28Min &&
+		strictCommand(primaryText) {
 		return primaryText
 	}
 	neutral, nErr := grammar.Parse(neutralText, def, max)
@@ -198,17 +274,18 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 				// los gates de promedio no castigan el resto (p. ej. tarareo
 				// antes de la orden en el mismo segmento).
 				wakeStart := time.Now()
-				wakeOff, wakeDist, wake := wakeOffset(samples)
+				wakeOff, wakeDist, wake, plateauMean, width28 := wakeOffset(samples)
+				wakeOffMs := wakeOff * 1000 / DefaultSampleRate
 				if !wake && len(samples) > 4*DefaultSampleRate {
 					// Enunciado largo sin la palabra (TV/ambient continuo): una
 					// orden hablada dura ~1-2,5 s; transcribir esto cada vez
 					// compite con la captura justo al clipear.
-					log.Printf("descartado: enunciado largo sin wake (%.1fs)", float64(len(samples))/float64(DefaultSampleRate))
+					log.Printf("descartado: enunciado largo sin wake (%.1fs, dist=%.1f plateau=%.1f width28=%d)", float64(len(samples))/float64(DefaultSampleRate), wakeDist, plateauMean, width28)
 					return
 				}
 				wakeScanMs := time.Since(wakeStart).Milliseconds()
 				if wake {
-					log.Printf("wake confirmado (offset %d ms, distancia %.1f, escaneo %d ms)", wakeOff*1000/DefaultSampleRate, wakeDist, wakeScanMs)
+					log.Printf("wake confirmado (offset %d ms, distancia %.1f, plateau=%.1f, width28=%d, escaneo %d ms)", wakeOffMs, wakeDist, plateauMean, width28, wakeScanMs)
 				}
 				if !wake && isTonal(samples) {
 					// Tarareo/canto sin palabras: ni se transcribe (con prompt,
@@ -255,13 +332,15 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 					}
 				}
 				// Confirmación anti-alucinación: la ruta rápida (dist<28,
-				// offset<=1500 ms y orden estricta) acepta sin verificadores; si no,
-				// se corren AMBAS pasadas sin sesgo y confirma solo la ruta de
-				// auditoría (dist<26 y ambas con la misma duración que el primario).
+				// offset<=1500 ms, valle sostenido y orden estricta) acepta sin
+				// verificadores; si no, se corren AMBAS pasadas sin sesgo y confirma
+				// solo la ruta de auditoría (dist<26 y ambas con la misma duración
+				// que el primario).
 				if cmd, perr := grammar.Parse(text, 30*time.Second, 5*time.Minute); perr == nil {
-					log.Printf("candidato parseado (dist=%.1f, wake=%v, dur=%s): %q", wakeDist, wake, cmd.Duration, text)
-					wakeOffMs := wakeOff * 1000 / DefaultSampleRate
-					fastOK := wakeDist < wakeConfirmMaxDist && wakeOffMs <= wakeFastPathMaxMs && strictCommand(text)
+					log.Printf("candidato parseado (dist=%.1f wake=%v offset=%dms plateau=%.1f width28=%d dur=%s): %q", wakeDist, wake, wakeOffMs, plateauMean, width28, cmd.Duration, text)
+					fastOK := wakeDist < wakeConfirmMaxDist && wakeOffMs <= wakeFastPathMaxMs &&
+						plateauMean <= fastPlateauMax && width28 >= fastWidth28Min &&
+						strictCommand(text)
 					if !fastOK {
 						neutralText, noPromptText := "", ""
 						if ct, ok := tr.(ConfirmTranscriber); ok {
@@ -278,14 +357,14 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 								noPromptText = ""
 							}
 						}
-						confirmed := confirmOrder(text, neutralText, noPromptText, wakeDist, wake, wakeOffMs, 30*time.Second, 5*time.Minute)
+						confirmed := confirmOrder(text, neutralText, noPromptText, wakeDist, wake, wakeOffMs, plateauMean, width28, 30*time.Second, 5*time.Minute)
 						if confirmed == "" {
 							neutralCmd, nErr := grammar.Parse(neutralText, 30*time.Second, 5*time.Minute)
 							noPromptCmd, npErr := grammar.Parse(noPromptText, 30*time.Second, 5*time.Minute)
 							verifNeutral := nErr == nil
 							verifNoPrompt := npErr == nil
 							mismaDur := verifNeutral && verifNoPrompt && neutralCmd.Duration == cmd.Duration && noPromptCmd.Duration == cmd.Duration
-							log.Printf("orden no confirmada (dist=%.1f wake=%v offset=%dms verif=%v/%v mismaDur=%v strict=%v): %q", wakeDist, wake, wakeOffMs, verifNeutral, verifNoPrompt, mismaDur, strictCommand(text), text)
+							log.Printf("orden no confirmada (dist=%.1f wake=%v offset=%dms plateau=%.1f width28=%d verif=%v/%v mismaDur=%v strict=%v): %q", wakeDist, wake, wakeOffMs, plateauMean, width28, verifNeutral, verifNoPrompt, mismaDur, strictCommand(text), text)
 							return
 						}
 						text = confirmed
