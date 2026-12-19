@@ -43,6 +43,9 @@ var loadWakeTemplates = sync.OnceValues(func() (wakeTemplates, error) {
 // ni frames con coeficientes distintos de 12, para fallar cerrado (sin wake)
 // en vez de paniquear con una plantilla mal generada.
 func validateTemplates(wt wakeTemplates) error {
+	if wt.Threshold <= 0 || wt.Threshold > 100 || wt.WindowS < 0.1 || wt.WindowS > 2 {
+		return fmt.Errorf("umbral/ventana absurdos (threshold=%v window_s=%v)", wt.Threshold, wt.WindowS)
+	}
 	if len(wt.Templates) == 0 {
 		return fmt.Errorf("sin plantillas")
 	}
@@ -66,7 +69,7 @@ func validateTemplates(wt wakeTemplates) error {
 // lleva su propia normalización MFCC (igual que las plantillas); salida
 // temprana en cuanto una ventana baja del umbral.
 func wakeLikely(samples []int16) bool {
-	_, ok := wakeOffset(samples)
+	_, _, ok := wakeOffset(samples)
 	return ok
 }
 
@@ -74,14 +77,14 @@ func wakeLikely(samples []int16) bool {
 // sobre los frames MFCC calculados una sola vez (normalizando cada ventana
 // por su propia media, igual que las plantillas). Devuelve el desplazamiento
 // en samples de la mejor ventana y si baja del umbral.
-func wakeOffset(samples []int16) (int, bool) {
+func wakeOffset(samples []int16) (int, float64, bool) {
 	wt, err := loadWakeTemplates()
 	if err != nil || len(wt.Templates) == 0 {
-		return 0, false
+		return 0, math.Inf(1), false
 	}
 	frames := mfccRaw(samples)
 	if len(frames) < 24 {
-		return 0, false
+		return 0, math.Inf(1), false
 	}
 	winFrames := len(wt.Templates[0])
 	best := math.Inf(1)
@@ -99,10 +102,10 @@ func wakeOffset(samples []int16) (int, bool) {
 			}
 		}
 		if best < wt.Threshold {
-			return bestOff, true
+			return bestOff, best, true
 		}
 	}
-	return bestOff, false
+	return bestOff, best, false
 }
 
 const hopSamples = 160
