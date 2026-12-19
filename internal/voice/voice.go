@@ -36,6 +36,34 @@ type ConfirmTranscriber interface {
 	TranscribeNoPrompt(ctx context.Context, samples []int16, sampleRate int) (string, error)
 }
 
+const noWakeNearMissMaxDist = 26.0
+
+// confirmNoWake acepta una orden sin wake de audio solo cuando la distancia de
+// wake cae en la zona gris cercana (<26) y AMBOS verificadores sin sesgo
+// (neutral y sin prompt) parsean con la misma duración que el primario.
+// Devuelve el texto confirmado o "" si no se confirma.
+func confirmNoWake(primaryText, neutralText, noPromptText string, wakeDist float64, def, max time.Duration) string {
+	if wakeDist >= noWakeNearMissMaxDist {
+		return ""
+	}
+	primary, err := grammar.Parse(primaryText, def, max)
+	if err != nil {
+		return ""
+	}
+	neutral, err := grammar.Parse(neutralText, def, max)
+	if err != nil {
+		return ""
+	}
+	noPrompt, err := grammar.Parse(noPromptText, def, max)
+	if err != nil {
+		return ""
+	}
+	if neutral.Duration != primary.Duration || noPrompt.Duration != primary.Duration {
+		return ""
+	}
+	return primaryText
+}
+
 // AudioFrames captura el micrófono con ffmpeg (pulse → s16le 16 kHz) y emite
 // frames de 20 ms. Cerrar el contexto mata el proceso y cierra el canal.
 func AudioFrames(ctx context.Context, ffmpegBin, micSource string) (<-chan []int16, error) {
@@ -161,32 +189,32 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 						}
 					}
 				}
-				// Confirmación anti-alucinación por votación 2 de 3: el prompt
-				// de órdenes propone; las pasadas sin sesgo (neutro y sin
-				// prompt) deben confirmar al menos una. El tarareo/la carraspera
-				// solo consiguen el voto del prompt; una orden real repetida en
-				// voz baja puede fallar una pasada y aun así confirmarse en la otra.
-				if _, perr := grammar.Parse(text, 30*time.Second, 5*time.Minute); perr == nil && !wake {
-					if ct, ok := tr.(ConfirmTranscriber); ok {
-						confirmed := ""
-						for _, verify := range []func(ctx context.Context, s []int16, sr int) (string, error){
-							ct.TranscribeNeutral, ct.TranscribeNoPrompt,
-						} {
-							vtext, verr := verify(ctx, samples, DefaultSampleRate)
-							if verr != nil {
-								log.Printf("confirmación: %v", verr)
-								continue
+				// Confirmación anti-alucinación. Si el primario parsea, se registra
+				// la distancia de wake (útil para diagnosticar falsos positivos).
+				// Sin wake de audio, la aceptación es estricta: distancia en zona
+				// gris cercana (<26) y AMBOS verificadores sin sesgo deben parsear
+				// con la misma duración que el primario.
+				if cmd, perr := grammar.Parse(text, 30*time.Second, 5*time.Minute); perr == nil {
+					log.Printf("candidato parseado (dist=%.1f, wake=%v, dur=%s): %q", wakeDist, wake, cmd.Duration, text)
+					if !wake {
+						if ct, ok := tr.(ConfirmTranscriber); ok {
+							neutralText, nErr := ct.TranscribeNeutral(ctx, samples, DefaultSampleRate)
+							if nErr != nil {
+								log.Printf("confirmación neutral: %v", nErr)
+								neutralText = ""
 							}
-							if _, verr2 := grammar.Parse(vtext, 30*time.Second, 5*time.Minute); verr2 == nil {
-								confirmed = vtext
-								break
+							noPromptText, npErr := ct.TranscribeNoPrompt(ctx, samples, DefaultSampleRate)
+							if npErr != nil {
+								log.Printf("confirmación sin prompt: %v", npErr)
+								noPromptText = ""
 							}
+							confirmed := confirmNoWake(text, neutralText, noPromptText, wakeDist, 30*time.Second, 5*time.Minute)
+							if confirmed == "" {
+								log.Printf("orden no confirmada (votación estricta sin wake, dist=%.1f): %q", wakeDist, text)
+								return
+							}
+							text = confirmed
 						}
-						if confirmed == "" {
-							log.Printf("orden no confirmada (votación sin sesgo), descartada: %q", text)
-							return
-						}
-						text = confirmed
 					}
 				}
 				log.Printf("transcripción: %q", text)
