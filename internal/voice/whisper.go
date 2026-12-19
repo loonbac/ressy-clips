@@ -17,11 +17,12 @@ var ErrASRDisabled = fmt.Errorf("ASR no configurado: falta whisper-cli o el mode
 
 // WhisperTranscriber transcribe con whisper.cpp en un subproceso por enunciado.
 type WhisperTranscriber struct {
-	Bin     string
-	Model   string
-	Lang    string
-	Prompt  string
-	Timeout time.Duration
+	Bin          string
+	Model        string
+	ConfirmModel string // modelo para pasadas de confirmación; vacío = small por defecto si existe, si no el principal
+	Lang         string
+	Prompt       string
+	Timeout      time.Duration
 }
 
 // DefaultPrompt sesga al decodificador hacia el vocabulario de órdenes: con la
@@ -45,7 +46,7 @@ func NewWhisperTranscriber(bin, model, lang string, timeout time.Duration) (*Whi
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	return &WhisperTranscriber{Bin: bin, Model: model, Lang: lang, Prompt: DefaultPrompt, Timeout: timeout}, nil
+	return &WhisperTranscriber{Bin: bin, Model: model, ConfirmModel: DefaultSmallModelPath(), Lang: lang, Prompt: DefaultPrompt, Timeout: timeout}, nil
 }
 
 func writeWAV(samples []int16, sampleRate int) []byte {
@@ -70,8 +71,8 @@ func writeWAV(samples []int16, sampleRate int) []byte {
 	return buf.Bytes()
 }
 
-func (w *WhisperTranscriber) args(wavPath, prefix, prompt string) []string {
-	args := []string{"-m", w.Model, "-f", wavPath, "-l", w.Lang, "-nt", "-np", "-otxt", "-of", prefix}
+func (w *WhisperTranscriber) args(wavPath, prefix, prompt, model string) []string {
+	args := []string{"-m", model, "-f", wavPath, "-l", w.Lang, "-nt", "-np", "-otxt", "-of", prefix}
 	if prompt != "" {
 		args = append(args, "--prompt", prompt)
 	}
@@ -82,7 +83,7 @@ func (w *WhisperTranscriber) args(wavPath, prefix, prompt string) []string {
 // con el prompt de sesgo (sensible a voz deformada, propenso a alucinar
 // órdenes en audio ambiguo como tarareos: por eso existe la verificación).
 func (w *WhisperTranscriber) Transcribe(ctx context.Context, samples []int16, sampleRate int) (string, error) {
-	return w.transcribe(ctx, samples, sampleRate, w.Prompt)
+	return w.transcribe(ctx, samples, sampleRate, w.Prompt, w.Model)
 }
 
 // NeutralPrompt es el contexto sin órdenes: transcribe sin sesgar hacia el
@@ -92,15 +93,29 @@ const NeutralPrompt = "Esto es una conversación en español sobre videojuegos."
 // TranscribeNoPrompt transcribe sin ningún prompt: tercera pasada de
 // confirmación para la votación anti-alucinación.
 func (w *WhisperTranscriber) TranscribeNoPrompt(ctx context.Context, samples []int16, sampleRate int) (string, error) {
-	return w.transcribe(ctx, samples, sampleRate, "")
+	return w.transcribe(ctx, samples, sampleRate, "", w.confirmModel())
 }
 
 // TranscribeNeutral transcribe con el prompt neutro (confirmación).
 func (w *WhisperTranscriber) TranscribeNeutral(ctx context.Context, samples []int16, sampleRate int) (string, error) {
-	return w.transcribe(ctx, samples, sampleRate, NeutralPrompt)
+	return w.transcribe(ctx, samples, sampleRate, NeutralPrompt, w.confirmModel())
 }
 
-func (w *WhisperTranscriber) transcribe(ctx context.Context, samples []int16, sampleRate int, prompt string) (string, error) {
+// confirmModel elige el modelo de las pasadas sin sesgo: el small si ya está
+// descargado; mientras baja en segundo plano, el principal.
+func (w *WhisperTranscriber) confirmModel() string {
+	candidates := []string{w.ConfirmModel, DefaultSmallModelPath()}
+	for _, path := range candidates {
+		if path != "" {
+			if _, err := os.Stat(path); err == nil {
+				return path
+			}
+		}
+	}
+	return w.Model
+}
+
+func (w *WhisperTranscriber) transcribe(ctx context.Context, samples []int16, sampleRate int, prompt, model string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, w.Timeout)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "ressy-clips-asr-*")
@@ -113,7 +128,7 @@ func (w *WhisperTranscriber) transcribe(ctx context.Context, samples []int16, sa
 		return "", err
 	}
 	prefix := filepath.Join(dir, "utt")
-	args := w.args(wavPath, prefix, prompt)
+	args := w.args(wavPath, prefix, prompt, model)
 	out, err := exec.CommandContext(ctx, w.Bin, args...).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("whisper-cli: %w: %s", err, strings.TrimSpace(string(out)))
