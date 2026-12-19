@@ -106,9 +106,11 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 				// Wake primero: si «Ressy» suena en alguna parte del enunciado,
 				// los gates de promedio no castigan el resto (p. ej. tarareo
 				// antes de la orden en el mismo segmento).
+				wakeStart := time.Now()
 				wakeOff, wake := wakeOffset(samples)
+				wakeScanMs := time.Since(wakeStart).Milliseconds()
 				if wake {
-					log.Printf("wake confirmado (offset %d ms)", wakeOff*1000/DefaultSampleRate)
+					log.Printf("wake confirmado (offset %d ms, escaneo %d ms)", wakeOff*1000/DefaultSampleRate, wakeScanMs)
 				}
 				if !wake && isTonal(samples) {
 					// Tarareo/canto sin palabras: ni se transcribe (con prompt,

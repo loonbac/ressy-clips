@@ -72,7 +72,7 @@ func writeWAV(samples []int16, sampleRate int) []byte {
 }
 
 func (w *WhisperTranscriber) args(wavPath, prefix, prompt, model string) []string {
-	args := []string{"-m", model, "-f", wavPath, "-l", w.Lang, "-nt", "-np", "-otxt", "-of", prefix}
+	args := []string{"-m", model, "-f", wavPath, "-l", w.Lang, "-t", "2", "-nt", "-np", "-otxt", "-of", prefix}
 	if prompt != "" {
 		args = append(args, "--prompt", prompt)
 	}

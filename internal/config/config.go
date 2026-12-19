@@ -57,7 +57,7 @@ func Defaults() Config {
 		FFProbeBin:         "ffprobe",
 		NiriBin:            "niri",
 		RetentionMinutes:   5,
-		SegmentSeconds:     5,
+		SegmentSeconds:     2, // segmentos cortos: el clip se puede extraer hasta ~2 s tras la frase
 		Framerate:          60,
 		BitrateMbps:        12,
 		MaxClipSeconds:     300,

@@ -23,7 +23,7 @@ type Segmenter struct {
 // NewSegmenter crea un segmentador para audio a sampleRate Hz.
 func NewSegmenter(sampleRate int) *Segmenter {
 	return &Segmenter{
-		hangoverFrames: 35,                    // ~700 ms de silencio cierran el enunciado
+		hangoverFrames: 23, // ~460 ms de silencio cierran el enunciado (menos latencia percibida)
 		maxFrames:      400,                   // ~8 s máximo por enunciado
 		minSamples:     sampleRate * 35 / 100, // ~0,35 s de voz real: una orden corta y rápida no se descarta
 		preFrames:      15,                    // ~300 ms de pre-roll: el ataque suave de la primera sílaba no se pierde
