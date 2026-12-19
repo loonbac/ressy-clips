@@ -183,10 +183,21 @@ func strictCommand(text string) bool {
 	return false
 }
 
+// fastAccept decide la vía rápida de aceptación: valle acústico sostenido,
+// texto primario con orden estricta y verbo de clip en al menos una pasada
+// sin sesgo (neutra o sin prompt).
+func fastAccept(primary, neutral, noPrompt string, dist float64, wakeOffsetMs int, plateauMean float64, width28 int) bool {
+	return dist < wakeConfirmMaxDist && wakeOffsetMs <= wakeFastPathMaxMs &&
+		plateauMean <= fastPlateauMax && width28 >= fastWidth28Min &&
+		strictCommand(primary) &&
+		(hasClipVerbInUnbiasedText(neutral) || hasClipVerbInUnbiasedText(noPrompt))
+}
+
 // confirmOrder acepta una orden con aceptación por capas: el primario debe
 // parsear. Ruta rápida: distancia <28, wake dentro de los primeros 1500 ms,
-// valle acústico sostenido (plateauMean/width28) y texto primario con orden
-// estricta (verbo de clip + nombre o «saca», y texto puro). Ruta de auditoría:
+// valle acústico sostenido (plateauMean/width28), texto primario con orden
+// estricta (verbo de clip + nombre o «saca», y texto puro) y verbo de clip en
+// al menos una pasada sin sesgo (neutra o sin prompt). Ruta de auditoría:
 // distancia <26 y AMBOS verificadores parsean con la misma duración que el
 // primario. Devuelve el texto confirmado o "" si no se confirma.
 func confirmOrder(primaryText, neutralText, noPromptText string, wakeDist float64, wake bool, wakeOffsetMs int, plateauMean float64, width28 int, def, max time.Duration) string {
@@ -194,9 +205,7 @@ func confirmOrder(primaryText, neutralText, noPromptText string, wakeDist float6
 	if err != nil {
 		return ""
 	}
-	if wakeDist < wakeConfirmMaxDist && wakeOffsetMs <= wakeFastPathMaxMs &&
-		plateauMean <= fastPlateauMax && width28 >= fastWidth28Min &&
-		strictCommand(primaryText) {
+	if fastAccept(primaryText, neutralText, noPromptText, wakeDist, wakeOffsetMs, plateauMean, width28) {
 		return primaryText
 	}
 	neutral, nErr := grammar.Parse(neutralText, def, max)
@@ -206,6 +215,80 @@ func confirmOrder(primaryText, neutralText, noPromptText string, wakeDist float6
 		return primaryText
 	}
 	return ""
+}
+
+// clipVerbSkeletons son los esqueletos fonéticos aproximados que cuentan como
+// verbo de clip en una pasada sin sesgo. Se aceptan como subcadena del token
+// transformado: el ASR fusiona el nombre con el verbo («Recyclipea») o deforma
+// el ataque («lipea», «SACONCLIP»).
+var clipVerbSkeletons = []string{
+	"klipea", "klipe", "klipa", "klip",
+	"lipea", "lipe", "lipa", "saka",
+}
+
+// phoneticClipSkeleton transforma un token normalizado (minúsculas, sin
+// tildes) a un esqueleto fonético aproximado del español: qu->k, ch->x,
+// ll->y, c(e/i)->s, c->k, z->s, g(e/i)->j, v->b y colapsa letras repetidas.
+func phoneticClipSkeleton(token string) string {
+	var b strings.Builder
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		switch {
+		case c == 'q' && i+1 < len(token) && token[i+1] == 'u':
+			b.WriteByte('k')
+			i++
+		case c == 'c' && i+1 < len(token) && token[i+1] == 'h':
+			b.WriteByte('x')
+			i++
+		case c == 'l' && i+1 < len(token) && token[i+1] == 'l':
+			b.WriteByte('y')
+			i++
+		case c == 'c':
+			if i+1 < len(token) && (token[i+1] == 'e' || token[i+1] == 'i') {
+				b.WriteByte('s')
+			} else {
+				b.WriteByte('k')
+			}
+		case c == 'z':
+			b.WriteByte('s')
+		case c == 'g':
+			if i+1 < len(token) && (token[i+1] == 'e' || token[i+1] == 'i') {
+				b.WriteByte('j')
+			} else {
+				b.WriteByte('g')
+			}
+		case c == 'v':
+			b.WriteByte('b')
+		default:
+			b.WriteByte(c)
+		}
+	}
+	raw := b.String()
+	var out strings.Builder
+	for i := 0; i < len(raw); i++ {
+		if i > 0 && raw[i] == raw[i-1] {
+			continue
+		}
+		out.WriteByte(raw[i])
+	}
+	return out.String()
+}
+
+// hasClipVerbInUnbiasedText dice si el texto de una pasada sin sesgo (neutra o
+// sin prompt) conserva un verbo de clip reconocible. Los tokens se normalizan
+// como en la gramática y se comparan por esqueleto fonético contra
+// clipVerbSkeletons; el positivo real medido conserva «Recyclipea esto.» en la
+// pasada neutra, y los dos FP medidos no producen ningún esqueleto de verbo.
+func hasClipVerbInUnbiasedText(text string) bool {
+	for _, token := range grammar.NormalizeTokens(text) {
+		sk := phoneticClipSkeleton(token)
+		for _, verb := range clipVerbSkeletons {
+			if strings.Contains(sk, verb) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // AudioFrames captura el micrófono con ffmpeg (pulse → s16le 16 kHz) y emite
@@ -445,10 +528,10 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 					}
 				}
 				// Confirmación anti-alucinación: la ruta rápida (dist<28,
-				// offset<=1500 ms, valle sostenido y orden estricta) acepta sin
-				// verificadores; si no, se corren AMBAS pasadas sin sesgo y confirma
-				// solo la ruta de auditoría (dist<26 y ambas con la misma duración
-				// que el primario).
+				// offset<=1500 ms, valle sostenido y orden estricta) exige además
+				// verbo de clip en la pasada neutra o sin prompt; si no, se corre
+				// la ruta de auditoría con AMBAS pasadas sin sesgo (dist<26 y
+				// ambas con la misma duración que el primario).
 				if cmd, perr := grammar.Parse(text, 30*time.Second, 5*time.Minute); perr == nil {
 					log.Printf("candidato parseado (dist=%.1f wake=%v offset=%dms plateau=%.1f width28=%d dur=%s): %q", wakeDist, wake, wakeOffMs, plateauMean, width28, cmd.Duration, text)
 					outcome := "accept"
@@ -457,8 +540,9 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 						strictCommand(text)
 					// Verificadores sobre el subsegmento desde el wake (sin el habla
 					// previa mezclada): en los dumps medidos parsean menos basura
-					// que sobre el enunciado entero. En vía rápida solo se registran
-					// (goroutine, sin bloquear aceptación ni sonido).
+					// que sobre el enunciado entero. En vía rápida se transcriben
+					// una sola vez de forma síncrona para decidir el gate de texto
+					// sin sesgo (sin repetir en un bloque de registro posterior).
 					verifSamples := samples
 					if wakeOff > 0 && wakeOff < len(samples) {
 						endTrim := wakeOff + 4*DefaultSampleRate
@@ -497,20 +581,33 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 						} else {
 							text = confirmed
 						}
-					} else if ct, ok := tr.(ConfirmTranscriber); ok {
-						go func() {
-							neutralText, nErr := ct.TranscribeNeutral(ctx, verifSamples, DefaultSampleRate)
+					} else {
+						neutralText, noPromptText := "", ""
+						if ct, ok := tr.(ConfirmTranscriber); ok {
+							var nErr error
+							neutralText, nErr = ct.TranscribeNeutral(ctx, verifSamples, DefaultSampleRate)
 							if nErr != nil {
 								log.Printf("verificación trim neutral: %v", nErr)
 								neutralText = ""
 							}
-							noPromptText, npErr := ct.TranscribeNoPrompt(ctx, verifSamples, DefaultSampleRate)
+							var npErr error
+							noPromptText, npErr = ct.TranscribeNoPrompt(ctx, verifSamples, DefaultSampleRate)
 							if npErr != nil {
 								log.Printf("verificación trim sin prompt: %v", npErr)
 								noPromptText = ""
 							}
-							log.Printf("verificación trim (solo registro): neutral=%q noprompt=%q", neutralText, noPromptText)
-						}()
+						}
+						if fastAccept(text, neutralText, noPromptText, wakeDist, wakeOffMs, plateauMean, width28) {
+							log.Printf("verificación trim (vía rápida confirmada): neutral=%q noprompt=%q", neutralText, noPromptText)
+						} else {
+							neutralCmd, nErr := grammar.Parse(neutralText, 30*time.Second, 5*time.Minute)
+							noPromptCmd, npErr := grammar.Parse(noPromptText, 30*time.Second, 5*time.Minute)
+							verifNeutral := nErr == nil
+							verifNoPrompt := npErr == nil
+							mismaDur := verifNeutral && verifNoPrompt && neutralCmd.Duration == cmd.Duration && noPromptCmd.Duration == cmd.Duration
+							log.Printf("orden no confirmada (dist=%.1f wake=%v offset=%dms plateau=%.1f width28=%d verif=%v/%v mismaDur=%v strict=%v; verificación trim neutral=%q noprompt=%q): %q", wakeDist, wake, wakeOffMs, plateauMean, width28, verifNeutral, verifNoPrompt, mismaDur, strictCommand(text), neutralText, noPromptText, text)
+							outcome = "reject"
+						}
 					}
 					if dumpEnabled {
 						name := candidateDumpFilename(time.Now(), outcome, wakeDist, wakeOffMs)

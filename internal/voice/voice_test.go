@@ -373,31 +373,56 @@ func (c *countingConfirmTranscriber) TranscribeNoPrompt(ctx context.Context, s [
 	return "(ruido)", nil
 }
 
-func TestRunFastPathAcceptsWithoutWaitingVerifiers(t *testing.T) {
-	// Ruta rápida: acepta sin esperar a los verificadores. Estos corren en
-	// segundo plano solo para registro (verificación trim): con la puerta
-	// cerrada el handler ya fue llamado mientras el verificador sigue bloqueado.
-	gate := make(chan struct{})
-	ct := &countingConfirmTranscriber{primary: "Resy, saca un clip.", gate: gate}
+func TestRunFastPathAcceptsWithClipVerbInUnbiasedPass(t *testing.T) {
+	// La vía rápida transcribe de forma síncrona las pasadas sin sesgo y
+	// acepta solo si alguna conserva un verbo de clip. Aquí la neutra trae
+	// «Recyclipea»; no hay segunda transcripción para registro.
+	ct := &countingConfirmTranscriber{
+		primary:  "Ressy, clipea esto.",
+		neutral:  "Recyclipea esto.",
+		noPrompt: "Recyclepea esto.",
+	}
 	called, text := runOneUtterance(t, ct, speechLikeFrames(t))
-	if !called || text != "Resy, saca un clip." {
-		t.Fatalf("la ruta rápida debía aceptar: called=%v text=%q", called, text)
+	if !called || text != "Ressy, clipea esto." {
+		t.Fatalf("la ruta rápida con verbo de clip sin sesgo debía aceptar: called=%v text=%q", called, text)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		ct.mu.Lock()
-		n := ct.neutralCalls
-		ct.mu.Unlock()
-		if n >= 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			close(gate)
-			t.Fatal("la verificación trim en segundo plano nunca entró al verificador neutral")
-		}
-		time.Sleep(10 * time.Millisecond)
+	ct.mu.Lock()
+	n, np := ct.neutralCalls, ct.noPromptCalls
+	ct.mu.Unlock()
+	if n != 1 || np != 1 {
+		t.Fatalf("la verificación trim de la vía rápida debe transcribir una vez cada pasada: neutral=%d noPrompt=%d", n, np)
 	}
-	close(gate) // libera la goroutine de registro
+}
+
+func TestRunFastPathRejectsWhenUnbiasedPassesLackClipVerb(t *testing.T) {
+	// Los dos FP reales medidos tienen orden estricta en el primario pero
+	// ninguna pasada sin sesgo con verbo de clip: la vía rápida debe rechazar
+	// y no invocar onUtterance.
+	for _, tc := range []struct {
+		name              string
+		neutral, noPrompt string
+	}{
+		{"FP 095455.961", "Lo de la nada van a decir que ya no tiene...", "de la nada van a decir que ya no tiene"},
+		{"FP 100101.347", "No, no, no, no.", "No, no, no, no."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ct := &countingConfirmTranscriber{
+				primary:  "Ressy, clipea un minuto.",
+				neutral:  tc.neutral,
+				noPrompt: tc.noPrompt,
+			}
+			called, _ := runOneUtterance(t, ct, speechLikeFrames(t))
+			if called {
+				t.Fatal("la vía rápida sin verbo de clip en pasadas sin sesgo no debe invocar onUtterance")
+			}
+			ct.mu.Lock()
+			n, np := ct.neutralCalls, ct.noPromptCalls
+			ct.mu.Unlock()
+			if n != 1 || np != 1 {
+				t.Fatalf("la vía rápida debe transcribir una vez cada pasada antes de rechazar: neutral=%d noPrompt=%d", n, np)
+			}
+		})
+	}
 }
 
 func TestRunInvokesVerifiersWhenFastPathFailsAndAuditAccepts(t *testing.T) {
@@ -434,10 +459,68 @@ func TestWriteWAVHeader(t *testing.T) {
 	}
 }
 
-func TestConfirmOrder_AcceptsWakeFastPathWithZeroVerifiers(t *testing.T) {
+func TestConfirmOrder_RejectsFastPathWithZeroVerifiersShowingNoClipVerb(t *testing.T) {
+	// La vía rápida ahora exige verbo de clip en la pasada neutra o sin prompt.
+	// «(música)» y «(ruido)» no contienen verbo reconocible, así que rechaza
+	// aunque el primario sea una orden estricta y el valle acústico bueno.
 	got := confirmOrder("Ressy, clipea 15 segundos", "(música)", "(ruido)", 18.6, true, 300, 22.0, 4, 30*time.Second, 5*time.Minute)
-	if got != "Ressy, clipea 15 segundos" {
-		t.Fatalf("ruta rápida con wake cercano y temprano debe confirmar, got %q", got)
+	if got != "" {
+		t.Fatalf("vía rápida sin verbo en pasadas sin sesgo no debe confirmar, got %q", got)
+	}
+}
+
+func TestConfirmOrder_AcceptsFastPathWithClipVerbInNeutralPass(t *testing.T) {
+	// El positivo real medido: la pasada neutra conserva el verbo fusionado
+	// con el nombre («Recyclipea») y la vía rápida confirma.
+	got := confirmOrder("Ressy, clipea esto.", "Recyclipea esto.", "Recyclepea esto.", 23.6, true, 800, 25.2, 5, 30*time.Second, 5*time.Minute)
+	if got != "Ressy, clipea esto." {
+		t.Fatalf("positivo real con verbo neutro debe confirmar, got %q", got)
+	}
+}
+
+func TestConfirmOrder_RejectsMeasuredFalsePositives(t *testing.T) {
+	// Los dos FP reales medidos: el prompt sesgado alucina «Ressy, clipea un
+	// minuto.» pero las pasadas neutra y sin prompt no tienen verbo de clip.
+	cases := []struct {
+		name              string
+		neutral, noPrompt string
+		dist, plateau     float64
+		width28           int
+	}{
+		{"FP 095455.961", "Lo de la nada van a decir que ya no tiene...", "de la nada van a decir que ya no tiene", 22.2, 25.0, 5},
+		{"FP 100101.347", "No, no, no, no.", "No, no, no, no.", 20.2, 22.4, 4},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := confirmOrder("Ressy, clipea un minuto.", tc.neutral, tc.noPrompt, tc.dist, true, 850, tc.plateau, tc.width28, 30*time.Second, 5*time.Minute)
+			if got != "" {
+				t.Fatalf("FP medido debe rechazarse, got %q", got)
+			}
+		})
+	}
+}
+
+func TestHasClipVerbInUnbiasedText(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"orden real: Un resí. Clipe a 40 segundos.", "Un resí. Clipe a 40 segundos.", true},
+		{"orden real: Resid, lipea esto.", "Resid, lipea esto.", true},
+		{"orden real: Reci, clipe a esta.", "Reci, clipe a esta.", true},
+		{"orden real: Clipe a un minuto. (noprompt)", "Clipe a un minuto.", true},
+		{"orden real: SACONCLIP (noprompt)", "SACONCLIP", true},
+		{"positivo real: Recyclipea esto.", "Recyclipea esto.", true},
+		{"sin verbo: No, no, no, no.", "No, no, no, no.", false},
+		{"sin verbo: Lo de la nada van a decir que ya no tiene...", "Lo de la nada van a decir que ya no tiene...", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasClipVerbInUnbiasedText(tc.text); got != tc.want {
+				t.Fatalf("hasClipVerbInUnbiasedText(%q) = %v, quiero %v", tc.text, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -514,8 +597,11 @@ func TestConfirmOrder_V4Matrix(t *testing.T) {
 		width28                    int
 		want                       string
 	}{
-		{"strict fast path zero verifiers dist24.7 offset1150", "Resy, saca un clip.", "(música)", "(ruido)", 24.7, false, 1150, 24.0, 4, "Resy, saca un clip."},
-		{"strict fast path zero verifiers dist26.8 offset850", "Ressy, clipea.", "(música)", "(ruido)", 26.8, false, 850, 25.0, 3, "Ressy, clipea."},
+		// Vía rápida con «(música)»/«(ruido)»: antes aceptaba solo con el
+		// primario estricto; con el gate de texto sin sesgo esos verificadores
+		// no tienen verbo de clip y la vía rápida ya no debe aceptar.
+		{"strict fast path zero verifiers without unbiased clip verb rejects", "Resy, saca un clip.", "(música)", "(ruido)", 24.7, false, 1150, 24.0, 4, ""},
+		{"strict fast path zero verifiers without unbiased clip verb rejects dist26.8", "Ressy, clipea.", "(música)", "(ruido)", 26.8, false, 850, 25.0, 3, ""},
 		{"clip noun false positive shaped candidate", "La firma sí, el clip está bien buena", "(música)", "(ruido)", 24.5, false, 950, 24.0, 4, ""},
 		{"late offset strict zero verifiers", "Resy, saca un clip.", "(música)", "(ruido)", 18.6, false, 3500, 22.0, 4, ""},
 		{"deep offset strict zero verifiers", "Resy, saca un clip.", "(música)", "(ruido)", 21.7, false, 1850, 22.0, 4, ""},
@@ -525,7 +611,10 @@ func TestConfirmOrder_V4Matrix(t *testing.T) {
 		// Nuevo gate de valle: texto rápido válido pero valle angosto => no ruta rápida.
 		{"fast text but narrow width28 rejects to audit", "Resy, saca un clip.", "(música)", "(ruido)", 24.1, false, 900, 24.0, 1, ""},
 		{"fast text but high plateau rejects to audit", "Resy, saca un clip.", "(música)", "(ruido)", 24.1, false, 900, 31.0, 4, ""},
-		{"fast text with sustained valley accepts", "Resy, saca un clip.", "(música)", "(ruido)", 24.1, false, 900, 24.0, 3, "Resy, saca un clip."},
+		// El valle sostenido ya no basta si las pasadas sin sesgo son
+		// «(música)»/«(ruido)» (sin verbo de clip): el gate de texto sin sesgo
+		// también es obligatorio en la vía rápida.
+		{"fast text with sustained valley rejects without unbiased clip verb", "Resy, saca un clip.", "(música)", "(ruido)", 24.1, false, 900, 24.0, 3, ""},
 		// FP real reportado: texto con habla de TV arrastrada => pureza lo rechaza.
 		{"real FP trailing TV speech rejected by purity", "Ressy, clipea un minuto de lovi.", "(música)", "(ruido)", 24.1, false, 900, 24.0, 4, ""},
 	}
