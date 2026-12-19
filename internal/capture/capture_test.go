@@ -1,8 +1,11 @@
 package capture
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -21,16 +24,159 @@ func TestRemoveEmptySegments(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "seg-00000.mkv"), []byte("x"), 0o644)
 	os.WriteFile(filepath.Join(dir, "seg-00001.mkv"), nil, 0o644)
+	os.WriteFile(filepath.Join(dir, "seg-audio-00001.mka"), nil, 0o644)
+	os.WriteFile(filepath.Join(dir, "seg-audio-00000.mka"), []byte("a"), 0o644)
 	os.WriteFile(filepath.Join(dir, "capture.log"), nil, 0o644)
 	removeEmptySegments(dir)
 	if _, err := os.Stat(filepath.Join(dir, "seg-00001.mkv")); !os.IsNotExist(err) {
 		t.Fatalf("segmento vacío debía borrarse, stat err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "seg-audio-00001.mka")); !os.IsNotExist(err) {
+		t.Fatalf("segmento de audio vacío debía borrarse, stat err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "seg-audio-00000.mka")); err != nil {
+		t.Fatalf("segmento de audio con datos borrado por error: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "seg-00000.mkv")); err != nil {
 		t.Fatalf("segmento con datos borrado por error: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "capture.log")); err != nil {
 		t.Fatalf("archivo ajeno borrado por error: %v", err)
+	}
+}
+
+func TestOverlappingAudio(t *testing.T) {
+	base := time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC)
+	mk := func(durs ...time.Duration) []audioSegInfo {
+		var segs []audioSegInfo
+		at := base
+		for i, d := range durs {
+			segs = append(segs, audioSegInfo{Path: fmt.Sprintf("a%d", i), Start: at, End: at.Add(d)})
+			at = at.Add(d)
+		}
+		return segs
+	}
+
+	// Video span 4.2 s vs audio segments 2.0 s (3 overlap: [0,2],[2,4],[4,6]).
+	paths, first, covered := overlappingAudio(base, base.Add(4200*time.Millisecond), mk(2*time.Second, 2*time.Second, 2*time.Second, 2*time.Second))
+	if len(paths) != 3 || !covered || !first.Equal(base) {
+		t.Fatalf("4.2s vs 2.0s: paths=%d first=%v covered=%v, quiero 3 paths covered=true", len(paths), first, covered)
+	}
+
+	// Audio starts 3 s late (only covers the last 1.2 s of a 4.2 s span).
+	late := []audioSegInfo{{Path: "a0", Start: base.Add(3 * time.Second), End: base.Add(5 * time.Second)}}
+	paths, _, covered = overlappingAudio(base, base.Add(4200*time.Millisecond), late)
+	if len(paths) != 1 || covered {
+		t.Fatalf("audio 3s tarde: paths=%v covered=%v, quiero 1 path covered=false", paths, covered)
+	}
+
+	// Audio ends early (covers first 1.2 s of a 4.2 s span).
+	early := []audioSegInfo{{Path: "a0", Start: base.Add(-time.Second), End: base.Add(1200 * time.Millisecond)}}
+	paths, _, covered = overlappingAudio(base, base.Add(4200*time.Millisecond), early)
+	if len(paths) != 1 || covered {
+		t.Fatalf("audio termina pronto: paths=%v covered=%v, quiero 1 path covered=false", paths, covered)
+	}
+
+	// No overlap at all.
+	far := []audioSegInfo{{Path: "a0", Start: base.Add(10 * time.Second), End: base.Add(12 * time.Second)}}
+	paths, first, covered = overlappingAudio(base, base.Add(4200*time.Millisecond), far)
+	if len(paths) != 0 || !first.IsZero() || covered {
+		t.Fatalf("sin solape: paths=%v first=%v covered=%v, quiero vacío/false", paths, first, covered)
+	}
+	paths, first, covered = overlappingAudio(base, base.Add(4200*time.Millisecond), nil)
+	if len(paths) != 0 || !first.IsZero() || covered {
+		t.Fatalf("sin audio: paths=%v first=%v covered=%v, quiero vacío/false", paths, first, covered)
+	}
+}
+
+// Prune borra seg-audio-*.mka huérfanos por mtime aunque no tengan video
+// emparejado, y conserva los recientes.
+func TestPruneRemovesOrphanAudioOlderThanRetention(t *testing.T) {
+	dir := t.TempDir()
+	oldAudio := filepath.Join(dir, "seg-audio-00007.mka")
+	newAudio := filepath.Join(dir, "seg-audio-00008.mka")
+	os.WriteFile(oldAudio, []byte("a"), 0o644)
+	os.WriteFile(newAudio, []byte("a"), 0o644)
+	old := time.Now().Add(-10 * time.Minute)
+	os.Chtimes(oldAudio, old, old)
+	m := NewManager(Config{SegmentsDir: dir, Retention: 5 * time.Minute})
+	m.runDir = dir
+	if err := m.Prune(context.Background()); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if _, err := os.Stat(oldAudio); !os.IsNotExist(err) {
+		t.Fatalf("audio huérfano viejo debía podarse, stat err = %v", err)
+	}
+	if _, err := os.Stat(newAudio); err != nil {
+		t.Fatalf("audio reciente borrado por error: %v", err)
+	}
+}
+
+// Prune conserva el audio de borde que también solapa con un video retenido,
+// incluso si su mtime es más viejo que el corte de retención; el audio
+// referenciado solo por segmentos podados sí se borra.
+func TestPruneKeepsAudioSharedWithRetainedSegment(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	start := now.Add(-10 * time.Minute)
+	m := NewManager(Config{SegmentsDir: dir, Retention: 5 * time.Minute})
+	m.runDir = dir
+	m.start = start
+	m.stopped = true
+	videos := []string{
+		filepath.Join(dir, "seg-00000.mkv"),
+		filepath.Join(dir, "seg-00001.mkv"),
+		filepath.Join(dir, "seg-00002.mkv"),
+	}
+	for _, v := range videos {
+		os.WriteFile(v, []byte("v"), 0o644)
+		m.durations[v] = 2 * time.Minute
+	}
+	audio0 := filepath.Join(dir, "seg-audio-00000.mka")
+	audio1 := filepath.Join(dir, "seg-audio-00001.mka")
+	os.WriteFile(audio0, []byte("a"), 0o644)
+	os.WriteFile(audio1, []byte("a"), 0o644)
+	old0 := start.Add(3 * time.Minute) // inicio t-10m, fin t-7m
+	old1 := now.Add(-10 * time.Minute)
+	os.Chtimes(audio0, old0, old0)
+	os.Chtimes(audio1, old1, old1)
+	m.durations[audio0] = 3 * time.Minute // [t-10m, t-7m]
+	m.durations[audio1] = 3 * time.Minute // [t-7m, t-4m]
+	if err := m.Prune(context.Background()); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if _, err := os.Stat(videos[0]); !os.IsNotExist(err) {
+		t.Fatalf("video 0 debía podarse, stat err = %v", err)
+	}
+	if _, err := os.Stat(audio0); !os.IsNotExist(err) {
+		t.Fatalf("audio solo del segmento podado debía borrarse, stat err = %v", err)
+	}
+	if _, err := os.Stat(audio1); err != nil {
+		t.Fatalf("audio compartido con el segmento retenido borrado por error: %v", err)
+	}
+	if _, err := os.Stat(videos[2]); err != nil {
+		t.Fatalf("video retenido borrado por error: %v", err)
+	}
+}
+
+// audioTimeline corta la línea en un segmento de audio no sondeable para que
+// la cobertura no pase por encima de un hueco.
+func TestAudioTimelineTruncatesOnProbeFailure(t *testing.T) {
+	dir := t.TempDir()
+	a0 := filepath.Join(dir, "seg-audio-00000.mka")
+	a2 := filepath.Join(dir, "seg-audio-00002.mka")
+	os.WriteFile(a0, []byte("a"), 0o644)
+	os.WriteFile(a2, []byte("a"), 0o644)
+	m := NewManager(Config{SegmentsDir: dir, FFProbeBin: "ffprobe-inexistente-rc-capfix"})
+	m.durations[a0] = 2 * time.Second
+	m.durations[a2] = 2 * time.Second
+	got := m.audioTimeline(context.Background(), map[int]string{
+		0: a0,
+		1: filepath.Join(dir, "seg-audio-00001.mka"),
+		2: a2,
+	}, false)
+	if len(got) != 1 || got[0].Path != a0 {
+		t.Fatalf("timeline = %v, quiero solo %s (truncada en el hueco)", got, a0)
 	}
 }
 
@@ -44,5 +190,39 @@ func TestRecorderArgsAlwaysContinuous(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("sin --no-damage: %v", m.recorderArgs())
+	}
+}
+
+func TestVideoArgsNoPulse(t *testing.T) {
+	m := NewManager(Config{SegmentSeconds: 2, MonitorSource: "mon", MicSource: "mic"})
+	args := m.videoArgs("/tmp/seg-%05d.mkv")
+	joined := strings.Join(args, " ")
+	for _, banned := range []string{"pulse", "amix", "aac", "mon", "mic"} {
+		if strings.Contains(joined, banned) {
+			t.Fatalf("args de video contienen %q: %s", banned, joined)
+		}
+	}
+	for _, want := range []string{"-i pipe:0", "-map 0:v", "-c:v copy", "-f segment", "-segment_time 2", "-reset_timestamps 1", "seg-%05d.mkv"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("args de video sin %q: %s", want, joined)
+		}
+	}
+}
+
+func TestAudioArgsPulseAmixAAC(t *testing.T) {
+	m := NewManager(Config{SegmentSeconds: 2, MonitorSource: "mon", MicSource: "mic"})
+	args := m.audioArgs("/tmp/seg-audio-%05d.mka")
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"-f pulse -i mon", "-f pulse -i mic",
+		"amix=inputs=2:weights=1 1:normalize=0", "-c:a aac", "-b:a 128k",
+		"-f segment", "-segment_time 2", "-reset_timestamps 1", "seg-audio-%05d.mka",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("args de audio sin %q: %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "-c:v") || strings.Contains(joined, "pipe:0") {
+		t.Fatalf("args de audio no deben incluir video: %s", joined)
 	}
 }
