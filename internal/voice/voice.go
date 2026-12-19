@@ -7,8 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/loonbac/ressy-clips/internal/grammar"
@@ -247,10 +252,118 @@ func AudioFrames(ctx context.Context, ffmpegBin, micSource string) (<-chan []int
 	return frames, nil
 }
 
+// candidateDumpMaxFiles es el cupo de WAVs retenidos en el directorio de
+// volcados; los más viejos por mtime se borran tras escribir uno nuevo.
+const candidateDumpMaxFiles = 100
+
+// candidateDumpEnabled indica si el volcado opt-in de enunciados candidatos
+// está activo (env RESSY_DUMP_CANDIDATES no vacío).
+func candidateDumpEnabled() bool {
+	return strings.TrimSpace(os.Getenv("RESSY_DUMP_CANDIDATES")) != ""
+}
+
+// candidateDumpDir resuelve el directorio de volcados: caché de usuario, con
+// fallback a temporales si os.UserCacheDir no está disponible.
+func candidateDumpDir() string {
+	if cache, err := os.UserCacheDir(); err == nil && cache != "" {
+		return filepath.Join(cache, "ressy-clips", "candidates")
+	}
+	return filepath.Join(os.TempDir(), "ressy-clips-candidates")
+}
+
+// candidateDumpFilename arma el nombre del WAV: solo timestamp, resultado y
+// números (distancia/offset), sin texto transcrito.
+func candidateDumpFilename(ts time.Time, outcome string, dist float64, offsetMs int) string {
+	if outcome != "accept" && outcome != "reject" {
+		outcome = "reject"
+	}
+	return ts.Format("20060102-150405.000") + "_" + outcome +
+		"_d" + strconv.FormatFloat(dist, 'f', 1, 64) +
+		"_o" + strconv.Itoa(offsetMs) + "ms.wav"
+}
+
+type candidateDumpFile struct {
+	name    string
+	modTime time.Time
+}
+
+// planCandidateDumpRotation decide qué archivos borrar para conservar como
+// máximo max WAVs, del más viejo al más nuevo por mtime.
+func planCandidateDumpRotation(files []candidateDumpFile, max int) []string {
+	if max < 0 {
+		max = 0
+	}
+	if len(files) <= max {
+		return nil
+	}
+	sorted := append([]candidateDumpFile(nil), files...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].modTime.Equal(sorted[j].modTime) {
+			return sorted[i].name < sorted[j].name
+		}
+		return sorted[i].modTime.Before(sorted[j].modTime)
+	})
+	n := len(sorted) - max
+	out := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, sorted[i].name)
+	}
+	return out
+}
+
+// rotateCandidateDumps borra los WAV más viejos del directorio hasta dejar
+// como máximo max archivos.
+func rotateCandidateDumps(dir string, max int) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	files := make([]candidateDumpFile, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".wav") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		files = append(files, candidateDumpFile{name: e.Name(), modTime: info.ModTime()})
+	}
+	var firstErr error
+	for _, name := range planCandidateDumpRotation(files, max) {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// dumpCandidateAudio escribe el enunciado como WAV 16 kHz mono s16 y aplica la
+// rotación del directorio. Reutiliza writeWAV de whisper.go.
+func dumpCandidateAudio(dir string, samples []int16, sampleRate int, filename string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, filename), writeWAV(samples, sampleRate), 0o644); err != nil {
+		return err
+	}
+	return rotateCandidateDumps(dir, candidateDumpMaxFiles)
+}
+
 // Run segmenta los frames, transcribe cada enunciado terminado y avisa con el
 // instante de fin del enunciado (no el de fin de la transcripción): la ventana
 // del clip debe cerrar cuando el usuario deja de hablar.
 func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance func(end time.Time, transcript string)) {
+	// Gate de volcado leído una sola vez por Run (no por enunciado).
+	dumpEnabled := candidateDumpEnabled()
+	dumpDir := ""
+	if dumpEnabled {
+		dumpDir = candidateDumpDir()
+	}
+	var dumpErrOnce sync.Once
+	logDumpErr := func(err error) {
+		dumpErrOnce.Do(func() { log.Printf("dump de candidatos: %v", err) })
+	}
 	seg := NewSegmenter(DefaultSampleRate)
 	for {
 		select {
@@ -338,6 +451,7 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 				// que el primario).
 				if cmd, perr := grammar.Parse(text, 30*time.Second, 5*time.Minute); perr == nil {
 					log.Printf("candidato parseado (dist=%.1f wake=%v offset=%dms plateau=%.1f width28=%d dur=%s): %q", wakeDist, wake, wakeOffMs, plateauMean, width28, cmd.Duration, text)
+					outcome := "accept"
 					fastOK := wakeDist < wakeConfirmMaxDist && wakeOffMs <= wakeFastPathMaxMs &&
 						plateauMean <= fastPlateauMax && width28 >= fastWidth28Min &&
 						strictCommand(text)
@@ -365,9 +479,19 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 							verifNoPrompt := npErr == nil
 							mismaDur := verifNeutral && verifNoPrompt && neutralCmd.Duration == cmd.Duration && noPromptCmd.Duration == cmd.Duration
 							log.Printf("orden no confirmada (dist=%.1f wake=%v offset=%dms plateau=%.1f width28=%d verif=%v/%v mismaDur=%v strict=%v): %q", wakeDist, wake, wakeOffMs, plateauMean, width28, verifNeutral, verifNoPrompt, mismaDur, strictCommand(text), text)
-							return
+							outcome = "reject"
+						} else {
+							text = confirmed
 						}
-						text = confirmed
+					}
+					if dumpEnabled {
+						name := candidateDumpFilename(time.Now(), outcome, wakeDist, wakeOffMs)
+						if err := dumpCandidateAudio(dumpDir, samples, DefaultSampleRate, name); err != nil {
+							logDumpErr(err)
+						}
+					}
+					if outcome == "reject" {
+						return
 					}
 				}
 				log.Printf("transcripción: %q", text)
