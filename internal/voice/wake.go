@@ -70,32 +70,32 @@ func wakeLikely(samples []int16) bool {
 	return ok
 }
 
-// wakeOffset devuelve el desplazamiento en samples de la ventana que mejor
-// encaja con una plantilla, y si esa distancia baja del umbral.
+// wakeOffset barre el enunciado completo con ventana de 0,5 s cada 50 ms
+// sobre los frames MFCC calculados una sola vez (normalizando cada ventana
+// por su propia media, igual que las plantillas). Devuelve el desplazamiento
+// en samples de la mejor ventana y si baja del umbral.
 func wakeOffset(samples []int16) (int, bool) {
 	wt, err := loadWakeTemplates()
 	if err != nil || len(wt.Templates) == 0 {
 		return 0, false
 	}
-	winN := int(wt.WindowS * DefaultSampleRate)
-	if len(samples) < winN/2 {
+	frames := mfccRaw(samples)
+	if len(frames) < 24 {
 		return 0, false
 	}
+	winFrames := len(wt.Templates[0])
 	best := math.Inf(1)
 	bestOff := 0
-	for off := 0; off+winN/2 <= len(samples); off += 800 {
-		end := off + winN
-		if end > len(samples) {
-			end = len(samples)
+	for off := 0; off+winFrames/2 <= len(frames); off += 5 {
+		end := off + winFrames
+		if end > len(frames) {
+			end = len(frames)
 		}
-		feat := mfcc(samples[off:end])
-		if len(feat) == 0 {
-			continue
-		}
+		sub := normalizeFrames(frames[off:end])
 		for _, tmpl := range wt.Templates {
-			if d := dtwDistance(feat, tmpl); d < best {
+			if d := dtwDistance(sub, tmpl); d < best {
 				best = d
-				bestOff = off
+				bestOff = off * hopSamples
 			}
 		}
 		if best < wt.Threshold {
@@ -103,6 +103,30 @@ func wakeOffset(samples []int16) (int, bool) {
 		}
 	}
 	return bestOff, false
+}
+
+const hopSamples = 160
+
+// normalizeFrames resta la media por coeficiente de una ventana de frames.
+func normalizeFrames(frames [][]float64) [][]float64 {
+	if len(frames) == 0 {
+		return frames
+	}
+	means := make([]float64, len(frames[0]))
+	for _, f := range frames {
+		for j := range f {
+			means[j] += f[j]
+		}
+	}
+	out := make([][]float64, len(frames))
+	for i, f := range frames {
+		row := make([]float64, len(f))
+		for j := range f {
+			row[j] = f[j] - means[j]/float64(len(frames))
+		}
+		out[i] = row
+	}
+	return out
 }
 
 type melBankData struct {
@@ -142,16 +166,16 @@ var getMelBank = sync.OnceValues(func() (melBankData, error) {
 func melBank() melBankData {
 	bank, err := getMelBank()
 	if err != nil {
-		// getMelBank no tiene rutas de error: el fallo sería un defecto de código.
 		panic(err)
 	}
 	return bank
 }
 
-// mfccReplica extrae 12 MFCC con los parámetros exactos del prototipo:
-// pre-énfasis 0.97, frames 400/160, Hann simétrica, FFT 512, 26 bandas mel,
-// DCT-II (c1..c12) y normalización por media del segmento.
 func mfcc(samples []int16) [][]float64 {
+	return normalizeFrames(mfccRaw(samples))
+}
+
+func mfccRaw(samples []int16) [][]float64 {
 	const (
 		winSize  = 400
 		hop      = 160
@@ -207,21 +231,6 @@ func mfcc(samples []int16) [][]float64 {
 	}
 	if len(feats) == 0 {
 		return nil
-	}
-	// Normalización por media (como el prototipo).
-	means := make([]float64, numCoeff)
-	for _, f := range feats {
-		for j := range f {
-			means[j] += f[j]
-		}
-	}
-	for j := range means {
-		means[j] /= float64(len(feats))
-	}
-	for i := range feats {
-		for j := range feats[i] {
-			feats[i][j] -= means[j]
-		}
 	}
 	return feats
 }

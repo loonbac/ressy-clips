@@ -32,6 +32,9 @@ func TestLoadMissingReturnsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if cfg.SegmentSeconds != 2 {
+		t.Fatalf("segment_seconds por defecto = %d, quiero 2", cfg.SegmentSeconds)
+	}
 	if cfg.Framerate != 60 || cfg.RetentionMinutes != 5 {
 		t.Fatalf("defaults inesperados: %+v", cfg)
 	}
