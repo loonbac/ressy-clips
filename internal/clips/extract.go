@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -87,16 +88,51 @@ func Extract(ctx context.Context, ffmpegBin string, segments []SegmentRef, end t
 	}
 	listFile.Close()
 
+	// El mp4 se escribe primero en un temporal local: el muxer busca atrás al
+	// cerrar (faststart) y eso falla con «Illegal seek» si el destino es un
+	// montaje FUSE (p. ej. rclone montando Google Drive). Tras el remux se
+	// copia en secuencia al destino final.
+	tmpFile, err := os.CreateTemp("", ".ressy-clip-*.mp4")
+	if err != nil {
+		return fmt.Errorf("crear temporal de clip: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	tmpFile.Close()
+	defer os.Remove(tmpPath)
+
 	offset := windowStart.Sub(chosen[0].Start).Seconds()
 	args := []string{"-hide_banner", "-loglevel", "error", "-y",
 		"-f", "concat", "-safe", "0", "-i", listFile.Name(),
 		"-ss", strconv.FormatFloat(offset, 'f', 3, 64),
 		"-t", strconv.FormatFloat(duration.Seconds(), 'f', 3, 64),
-		"-c", "copy", "-movflags", "+faststart", outPath}
+		"-c", "copy", "-movflags", "+faststart", tmpPath}
 	out, err := exec.CommandContext(ctx, ffmpegBin, args...).CombinedOutput()
 	if err != nil {
-		os.Remove(outPath)
 		return fmt.Errorf("ffmpeg remux: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	if err := copyFile(tmpPath, outPath); err != nil {
+		os.Remove(outPath)
+		return err
+	}
+	return nil
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return fmt.Errorf("abrir temporal de clip: %w", err)
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return fmt.Errorf("crear clip destino: %w", err)
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return fmt.Errorf("copiar clip a destino: %w", err)
+	}
+	if err := out.Close(); err != nil {
+		return fmt.Errorf("cerrar clip destino: %w", err)
 	}
 	return nil
 }
