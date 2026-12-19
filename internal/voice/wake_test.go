@@ -47,3 +47,17 @@ func TestWakeTemplatesLoaded(t *testing.T) {
 		t.Fatalf("plantillas inesperadas: %d (umbral %v)", len(wt.Templates), wt.Threshold)
 	}
 }
+
+func TestValidateTemplatesRejectsMalformed(t *testing.T) {
+	bad := wakeTemplates{Templates: [][][]float64{{{1, 2, 3}}}}
+	if err := validateTemplates(bad); err == nil {
+		t.Fatal("plantilla corta debe rechazarse")
+	}
+	good := wakeTemplates{Templates: [][][]float64{make([][]float64, 20)}}
+	for i := range good.Templates[0] {
+		good.Templates[0][i] = make([]float64, 12)
+	}
+	if err := validateTemplates(good); err != nil {
+		t.Fatalf("plantilla bien formada rechazada: %v", err)
+	}
+}

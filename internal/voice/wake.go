@@ -3,6 +3,8 @@ package voice
 import (
 	_ "embed"
 	"encoding/json"
+	"fmt"
+	"log"
 	"math"
 	"sync"
 )
@@ -26,9 +28,36 @@ type wakeTemplates struct {
 
 var loadWakeTemplates = sync.OnceValues(func() (wakeTemplates, error) {
 	var wt wakeTemplates
-	err := json.Unmarshal(wakeTemplatesJSON, &wt)
-	return wt, err
+	if err := json.Unmarshal(wakeTemplatesJSON, &wt); err != nil {
+		log.Printf("plantillas wake inválidas: %v (se usa la confirmación sin sesgo)", err)
+		return wt, err
+	}
+	if err := validateTemplates(wt); err != nil {
+		log.Printf("plantillas wake inválidas: %v (se usa la confirmación sin sesgo)", err)
+		return wt, err
+	}
+	return wt, nil
 })
+
+// validateTemplates exige la forma que el DTW indexa: ninguna plantilla vacía
+// ni frames con coeficientes distintos de 12, para fallar cerrado (sin wake)
+// en vez de paniquear con una plantilla mal generada.
+func validateTemplates(wt wakeTemplates) error {
+	if len(wt.Templates) == 0 {
+		return fmt.Errorf("sin plantillas")
+	}
+	for ti, tmpl := range wt.Templates {
+		if len(tmpl) < 10 {
+			return fmt.Errorf("plantilla %d con %d frames", ti, len(tmpl))
+		}
+		for fi, frame := range tmpl {
+			if len(frame) != 12 {
+				return fmt.Errorf("plantilla %d frame %d con %d coeficientes", ti, fi, len(frame))
+			}
+		}
+	}
+	return nil
+}
 
 // wakeLikely dice si el inicio del enunciado suena a «Ressy» en esta voz.
 func wakeLikely(samples []int16) bool {
