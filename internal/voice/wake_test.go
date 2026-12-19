@@ -61,3 +61,35 @@ func TestValidateTemplatesRejectsMalformed(t *testing.T) {
 		t.Fatalf("plantilla bien formada rechazada: %v", err)
 	}
 }
+
+func TestWakeProfileStats(t *testing.T) {
+	plateau, width := wakeProfileStats(nil)
+	if !math.IsInf(plateau, 1) || width != 0 {
+		t.Fatalf("vacío: plateau=%v width=%d", plateau, width)
+	}
+	// Valle sostenido: mínimo rodeado de ventanas <28.
+	plateau, width = wakeProfileStats([]float64{35, 30, 27, 24, 23, 24, 27, 30, 35})
+	if width != 5 { // indices 2..6 son <28
+		t.Fatalf("width28=%d, quiero 5", width)
+	}
+	// plateauMean alrededor de argmin (idx 4, val 23): mean(27,24,23,24,27)=25
+	wantPlateau := (27.0 + 24.0 + 23.0 + 24.0 + 27.0) / 5.0
+	if math.Abs(plateau-wantPlateau) > 1e-9 {
+		t.Fatalf("plateau=%v, quiero %v", plateau, wantPlateau)
+	}
+	// Dip estrecho: solo el mínimo <28.
+	plateau, width = wakeProfileStats([]float64{35, 32, 29, 24, 29, 32, 35})
+	if width != 1 {
+		t.Fatalf("dip estrecho width28=%d, quiero 1", width)
+	}
+	// Mínimo en borde.
+	_, width = wakeProfileStats([]float64{24, 25, 30, 35})
+	if width != 2 {
+		t.Fatalf("borde width28=%d, quiero 2", width)
+	}
+	// Nunca baja de 28.
+	_, width = wakeProfileStats([]float64{30, 31, 29, 32})
+	if width != 0 {
+		t.Fatalf("sin valle width28=%d, quiero 0", width)
+	}
+}

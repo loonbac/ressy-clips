@@ -62,50 +62,94 @@ func validateTemplates(wt wakeTemplates) error {
 	return nil
 }
 
+// wakeProfileStats resume la forma del valle de distancia alrededor del
+// mínimo: plateauMean es la media de las distancias en las ventanas
+// [argmin-2, argmin+2] (clamped) y width28 es el número de ventanas
+// contiguas alrededor del argmin con dist < 28. Un wake real deja un valle
+// ancho y sostenido; un match espurio suele ser un dip estrecho.
+func wakeProfileStats(dists []float64) (plateauMean float64, width28 int) {
+	if len(dists) == 0 {
+		return math.Inf(1), 0
+	}
+	argmin := 0
+	for i := 1; i < len(dists); i++ {
+		if dists[i] < dists[argmin] {
+			argmin = i
+		}
+	}
+	lo := argmin - 2
+	if lo < 0 {
+		lo = 0
+	}
+	hi := argmin + 3
+	if hi > len(dists) {
+		hi = len(dists)
+	}
+	var sum float64
+	for _, d := range dists[lo:hi] {
+		sum += d
+	}
+	plateauMean = sum / float64(hi-lo)
+	if dists[argmin] < 28 {
+		width28 = 1
+		for i := argmin - 1; i >= 0 && dists[i] < 28; i-- {
+			width28++
+		}
+		for i := argmin + 1; i < len(dists) && dists[i] < 28; i++ {
+			width28++
+		}
+	}
+	return plateauMean, width28
+}
+
 // wakeLikely dice si en algún punto del enunciado suena «Ressy» en esta voz.
 // Desliza la ventana de 0,5 s cada 50 ms sobre TODO el enunciado (como los
 // motores de wake-word en streaming): la palabra puede caer a mitad de un
 // segmento largo mezclado con audio ambiente, no solo al inicio. Cada ventana
-// lleva su propia normalización MFCC (igual que las plantillas); salida
-// temprana en cuanto una ventana baja del umbral.
+// lleva su propia normalización MFCC (igual que las plantillas).
 func wakeLikely(samples []int16) bool {
-	_, _, ok := wakeOffset(samples)
+	_, _, ok, _, _ := wakeOffset(samples)
 	return ok
 }
 
 // wakeOffset barre el enunciado completo con ventana de 0,5 s cada 50 ms
 // sobre los frames MFCC calculados una sola vez (normalizando cada ventana
 // por su propia media, igual que las plantillas). Devuelve el desplazamiento
-// en samples de la mejor ventana y si baja del umbral.
-func wakeOffset(samples []int16) (int, float64, bool) {
+// en samples de la mejor ventana, su distancia mínima, si baja del umbral, y
+// estadísticas del valle (plateauMean, width28) para diagnóstico/gates.
+func wakeOffset(samples []int16) (offsetSamples int, minDist float64, ok bool, plateauMean float64, width28 int) {
 	wt, err := loadWakeTemplates()
 	if err != nil || len(wt.Templates) == 0 {
-		return 0, math.Inf(1), false
+		return 0, math.Inf(1), false, math.Inf(1), 0
 	}
 	frames := mfccRaw(samples)
 	if len(frames) < 24 {
-		return 0, math.Inf(1), false
+		return 0, math.Inf(1), false, math.Inf(1), 0
 	}
 	winFrames := len(wt.Templates[0])
 	best := math.Inf(1)
 	bestOff := 0
+	var profile []float64
 	for off := 0; off+winFrames/2 <= len(frames); off += 5 {
 		end := off + winFrames
 		if end > len(frames) {
 			end = len(frames)
 		}
 		sub := normalizeFrames(frames[off:end])
+		dmin := math.Inf(1)
 		for _, tmpl := range wt.Templates {
-			if d := dtwDistance(sub, tmpl); d < best {
-				best = d
-				bestOff = off * hopSamples
+			if d := dtwDistance(sub, tmpl); d < dmin {
+				dmin = d
 			}
 		}
-		if best < wt.Threshold {
-			return bestOff, best, true
+		profile = append(profile, dmin)
+		if dmin < best {
+			best = dmin
+			bestOff = off * hopSamples
 		}
 	}
-	return bestOff, best, false
+	plateauMean, width28 = wakeProfileStats(profile)
+	return bestOff, best, best < wt.Threshold, plateauMean, width28
 }
 
 const hopSamples = 160

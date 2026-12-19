@@ -417,21 +417,21 @@ func TestWriteWAVHeader(t *testing.T) {
 }
 
 func TestConfirmOrder_AcceptsWakeFastPathWithZeroVerifiers(t *testing.T) {
-	got := confirmOrder("Ressy, clipea 15 segundos", "(música)", "(ruido)", 18.6, true, 300, 30*time.Second, 5*time.Minute)
+	got := confirmOrder("Ressy, clipea 15 segundos", "(música)", "(ruido)", 18.6, true, 300, 22.0, 4, 30*time.Second, 5*time.Minute)
 	if got != "Ressy, clipea 15 segundos" {
 		t.Fatalf("ruta rápida con wake cercano y temprano debe confirmar, got %q", got)
 	}
 }
 
 func TestConfirmOrder_RejectsWakeFastPathWithLateOffsetAndZeroVerifiers(t *testing.T) {
-	got := confirmOrder("Ressy, clipea 15 segundos", "(música)", "(ruido)", 18.6, true, 3500, 30*time.Second, 5*time.Minute)
+	got := confirmOrder("Ressy, clipea 15 segundos", "(música)", "(ruido)", 18.6, true, 3500, 22.0, 4, 30*time.Second, 5*time.Minute)
 	if got != "" {
 		t.Fatalf("wake tardío sin verificadores no debe confirmar: %q", got)
 	}
 }
 
 func TestConfirmOrder_AcceptsWakeLateOffsetWithBothVerifiersSameDuration(t *testing.T) {
-	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 18.6, true, 3500, 30*time.Second, 5*time.Minute)
+	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 18.6, true, 3500, 22.0, 4, 30*time.Second, 5*time.Minute)
 	if got != "Ressy, clipea 15 segundos" {
 		t.Fatalf("ruta de auditoría con ambos verificadores debe confirmar, got %q", got)
 	}
@@ -440,46 +440,46 @@ func TestConfirmOrder_AcceptsWakeLateOffsetWithBothVerifiersSameDuration(t *test
 func TestConfirmOrder_RejectsAuditPathWithDifferentDuration(t *testing.T) {
 	// Fuera de la ruta rápida (offset tardío), un verificador con otra duración
 	// no confirma la ruta de auditoría.
-	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 30 segundos", "(música)", 18.6, true, 3500, 30*time.Second, 5*time.Minute)
+	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 30 segundos", "(música)", 18.6, true, 3500, 22.0, 4, 30*time.Second, 5*time.Minute)
 	if got != "" {
 		t.Fatalf("duración distinta no debe confirmar: %q", got)
 	}
 }
 
 func TestConfirmOrder_AcceptsWakeGrayWithBothVerifiersSameDuration(t *testing.T) {
-	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 24.0, true, 3500, 30*time.Second, 5*time.Minute)
+	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 24.0, true, 3500, 22.0, 4, 30*time.Second, 5*time.Minute)
 	if got != "Ressy, clipea 15 segundos" {
 		t.Fatalf("zona gris con ambos verificadores debe confirmar, got %q", got)
 	}
 }
 
 func TestConfirmOrder_AcceptsNoWakeWithBothVerifiersSameDuration(t *testing.T) {
-	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 21.5, false, 0, 30*time.Second, 5*time.Minute)
+	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 21.5, false, 0, 22.0, 4, 30*time.Second, 5*time.Minute)
 	if got != "Ressy, clipea 15 segundos" {
 		t.Fatalf("esperaba confirmación, got %q", got)
 	}
 }
 
 func TestConfirmOrder_RejectsNoWakeWithOneVerifier(t *testing.T) {
-	got := confirmOrder("Ressy, el clip está bien buena", "Recicle peso", "Resi, el clip está bien buena", 21.5, false, 0, 30*time.Second, 5*time.Minute)
+	got := confirmOrder("Ressy, el clip está bien buena", "Recicle peso", "Resi, el clip está bien buena", 21.5, false, 0, 22.0, 4, 30*time.Second, 5*time.Minute)
 	if got != "" {
 		t.Fatalf("una sola confirmación no basta: %q", got)
 	}
 }
 
 func TestConfirmOrder_RejectsWakeDistanceTooFar(t *testing.T) {
-	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 28.0, false, 0, 30*time.Second, 5*time.Minute)
+	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 28.0, false, 0, 22.0, 4, 30*time.Second, 5*time.Minute)
 	if got != "" {
 		t.Fatalf("distancia >=28 no debe confirmar: %q", got)
 	}
-	got = confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 30.0, true, 300, 30*time.Second, 5*time.Minute)
+	got = confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 30.0, true, 300, 22.0, 4, 30*time.Second, 5*time.Minute)
 	if got != "" {
 		t.Fatalf("distancia lejana no debe confirmar ni con wake: %q", got)
 	}
 }
 
 func TestConfirmOrder_RejectsGarbledVerifier(t *testing.T) {
-	got := confirmOrder("Ressy, el clip está bien buena", "(música)", "(ruido)", 21.5, false, 0, 30*time.Second, 5*time.Minute)
+	got := confirmOrder("Ressy, el clip está bien buena", "(música)", "(ruido)", 21.5, false, 0, 22.0, 4, 30*time.Second, 5*time.Minute)
 	if got != "" {
 		t.Fatalf("verificador garbled no debe confirmar: %q", got)
 	}
@@ -492,20 +492,28 @@ func TestConfirmOrder_V4Matrix(t *testing.T) {
 		wakeDist                   float64
 		wake                       bool
 		wakeOffsetMs               int
+		plateauMean                float64
+		width28                    int
 		want                       string
 	}{
-		{"strict fast path zero verifiers dist24.7 offset1150", "Resy, saca un clip.", "(música)", "(ruido)", 24.7, false, 1150, "Resy, saca un clip."},
-		{"strict fast path zero verifiers dist26.8 offset850", "Ressy, clipea.", "(música)", "(ruido)", 26.8, false, 850, "Ressy, clipea."},
-		{"clip noun false positive shaped candidate", "La firma sí, el clip está bien buena", "(música)", "(ruido)", 24.5, false, 950, ""},
-		{"late offset strict zero verifiers", "Resy, saca un clip.", "(música)", "(ruido)", 18.6, false, 3500, ""},
-		{"deep offset strict zero verifiers", "Resy, saca un clip.", "(música)", "(ruido)", 21.7, false, 1850, ""},
-		{"audit both verifiers same duration dist25 offset3500", "Resy, saca un clip.", "Resi, saca un clip.", "Reci, saca un clip.", 25.0, false, 3500, "Resy, saca un clip."},
-		{"audit one verifier rejects", "Resy, saca un clip.", "Recicle peso", "Reci, saca un clip.", 25.0, false, 3500, ""},
-		{"distance 28 rejects even with wake and strict text", "Resy, saca un clip.", "(música)", "(ruido)", 28.0, true, 300, ""},
+		{"strict fast path zero verifiers dist24.7 offset1150", "Resy, saca un clip.", "(música)", "(ruido)", 24.7, false, 1150, 24.0, 4, "Resy, saca un clip."},
+		{"strict fast path zero verifiers dist26.8 offset850", "Ressy, clipea.", "(música)", "(ruido)", 26.8, false, 850, 25.0, 3, "Ressy, clipea."},
+		{"clip noun false positive shaped candidate", "La firma sí, el clip está bien buena", "(música)", "(ruido)", 24.5, false, 950, 24.0, 4, ""},
+		{"late offset strict zero verifiers", "Resy, saca un clip.", "(música)", "(ruido)", 18.6, false, 3500, 22.0, 4, ""},
+		{"deep offset strict zero verifiers", "Resy, saca un clip.", "(música)", "(ruido)", 21.7, false, 1850, 22.0, 4, ""},
+		{"audit both verifiers same duration dist25 offset3500", "Resy, saca un clip.", "Resi, saca un clip.", "Reci, saca un clip.", 25.0, false, 3500, 22.0, 4, "Resy, saca un clip."},
+		{"audit one verifier rejects", "Resy, saca un clip.", "Recicle peso", "Reci, saca un clip.", 25.0, false, 3500, 22.0, 4, ""},
+		{"distance 28 rejects even with wake and strict text", "Resy, saca un clip.", "(música)", "(ruido)", 28.0, true, 300, 22.0, 4, ""},
+		// Nuevo gate de valle: texto rápido válido pero valle angosto => no ruta rápida.
+		{"fast text but narrow width28 rejects to audit", "Resy, saca un clip.", "(música)", "(ruido)", 24.1, false, 900, 24.0, 1, ""},
+		{"fast text but high plateau rejects to audit", "Resy, saca un clip.", "(música)", "(ruido)", 24.1, false, 900, 31.0, 4, ""},
+		{"fast text with sustained valley accepts", "Resy, saca un clip.", "(música)", "(ruido)", 24.1, false, 900, 24.0, 3, "Resy, saca un clip."},
+		// FP real reportado: texto con habla de TV arrastrada => pureza lo rechaza.
+		{"real FP trailing TV speech rejected by purity", "Ressy, clipea un minuto de lovi.", "(música)", "(ruido)", 24.1, false, 900, 24.0, 4, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := confirmOrder(tc.primary, tc.neutral, tc.noPrompt, tc.wakeDist, tc.wake, tc.wakeOffsetMs, 30*time.Second, 5*time.Minute)
+			got := confirmOrder(tc.primary, tc.neutral, tc.noPrompt, tc.wakeDist, tc.wake, tc.wakeOffsetMs, tc.plateauMean, tc.width28, 30*time.Second, 5*time.Minute)
 			if got != tc.want {
 				t.Fatalf("confirmOrder = %q, quiero %q", got, tc.want)
 			}
