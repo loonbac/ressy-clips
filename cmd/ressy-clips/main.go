@@ -42,8 +42,13 @@ func configPathFromArgs(args []string) string {
 
 func main() {
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
-	if len(os.Args) > 1 && os.Args[1] == "tui" {
+	// Sin argumentos (o con `tui`): entrar a la herramienta con su TUI, que
+	// supervisa al daemon. `daemon` (o cualquier flag) corre en modo headless.
+	if len(os.Args) == 1 || os.Args[1] == "tui" {
 		os.Exit(runTUI())
+	}
+	if os.Args[1] == "daemon" {
+		os.Args = append([]string{os.Args[0]}, os.Args[2:]...)
 	}
 	cfgPath := configPathFromArgs(os.Args[1:])
 	cfg, cfgErr := config.Load(cfgPath)

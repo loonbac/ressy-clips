@@ -2,7 +2,18 @@
 
 Daemon sin UI que graba la pantalla a **1080p60** en continuo (segmentos NVENC con retención acotada) y saca clips por voz: «Ressy, clipea esto» (30 s por defecto), «Ressy, clipea cuarenta segundos», «Ressy, clipea un minuto». Al detectar la orden avisa al instante (notificación del sistema); al guardar el clip suena un único indicativo. Definición completa: `PRODUCT.md`.
 
-## Requisitos
+## Instalación en NixOS (recomendado)
+
+El flake del repo empaqueta el binario con sus dependencias de runtime (`wf-recorder`, `whisper-cpp`, `ffmpeg`) en el PATH:
+
+```sh
+nix run github:loonbac/ressy-clips          # TUI
+nix run github:loonbac/ressy-clips -- daemon  # daemon headless
+```
+
+Para tener el comando `ressy-clips` permanente, añádelo como input/paquete en tu configuración de NixOS o home-manager (`packages.default` del flake). Sin args abre la TUI; `daemon` corre en headless.
+
+## Requisitos (sin Nix)
 
 - Linux con PipeWire y sesión Wayland (niri).
 - `ffmpeg` con `h264_nvenc` (GPU NVIDIA) y `ffprobe`.
