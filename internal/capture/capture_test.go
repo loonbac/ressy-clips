@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -295,5 +297,133 @@ func TestAudioArgsPulseAmixPCM(t *testing.T) {
 	}
 	if strings.Contains(joined, "-c:v") || strings.Contains(joined, "pipe:0") {
 		t.Fatalf("args de audio no deben incluir video: %s", joined)
+	}
+}
+
+// La captura debe auto-recuperarse cuando muere un proceso hijo (segmentador o
+// grabador): el Manager reinicia los procesos con un runDir nuevo en vez de
+// quedar muerto. Se verifica con el hook de arranque inyectable (arranca
+// procesos falsos que mueren a voluntad).
+func TestManagerRestartsWhenChildDies(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var starts atomic.Int32
+	m := NewManager(Config{SegmentsDir: dir, Retention: 5 * time.Minute, SegmentSeconds: 2})
+	m.startProcesses = func(ctx context.Context, runDir string) error {
+		n := starts.Add(1)
+		if n == 1 {
+			// Primera corrida: el proceso hijo "muere" enseguida.
+			m.noteExit("ffmpeg segmentador de audio", os.ErrClosed)
+		}
+		return nil
+	}
+
+	if err := m.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	// Esperar a que el supervisor reinicie una vez.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		m.mu.Lock()
+		n := int(starts.Load())
+		failed := m.failedErr
+		m.mu.Unlock()
+		if n >= 2 && failed == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	m.mu.Lock()
+	n := int(starts.Load())
+	failed := m.failedErr
+	m.mu.Unlock()
+	m.Stop()
+	if n < 2 {
+		t.Fatalf("el supervisor no reinició la captura: starts=%d failed=%v", n, failed)
+	}
+}
+
+// Un fallo de arranque repetido no debe provocar un bucle infinito: tras
+// varios intentos el Manager termina con ErrCaptureDied explícito.
+func TestManagerRestartGivesUpAfterLimit(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := NewManager(Config{SegmentsDir: dir, Retention: 5 * time.Minute})
+	m.restartLimit = 3
+	var calls atomic.Int32
+	m.startProcesses = func(ctx context.Context, runDir string) error {
+		n := calls.Add(1)
+		if n == 1 {
+			m.noteExit("ffmpeg segmentador de video", os.ErrClosed)
+			return nil
+		}
+		return context.DeadlineExceeded
+	}
+	if err := m.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	var failed error
+	for time.Now().Before(deadline) {
+		m.mu.Lock()
+		failed = m.failedErr
+		n := int(calls.Load())
+		m.mu.Unlock()
+		if n > 1 && failed != nil && strings.Contains(failed.Error(), "reinicios") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	m.Stop()
+	if failed == nil || !strings.Contains(failed.Error(), ErrCaptureDied.Error()) {
+		t.Fatalf("tras %d fallos debe quedar ErrCaptureDied, got %v (llamadas=%d)", 3, failed, calls.Load())
+	}
+	if calls.Load() > 5 {
+		t.Fatalf("el supervisor no debe reintentar sin límite: llamadas=%d", calls.Load())
+	}
+}
+
+// El runDir nuevo no deja basura del intento fallido.
+func TestManagerRestartCreatesFreshRunDir(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	var runs []string
+	m := NewManager(Config{SegmentsDir: dir, Retention: 5 * time.Minute})
+	m.startProcesses = func(ctx context.Context, runDir string) error {
+		mu.Lock()
+		runs = append(runs, runDir)
+		n := len(runs)
+		mu.Unlock()
+		if n == 1 {
+			m.noteExit("grabador de pantalla", os.ErrClosed)
+		}
+		return nil
+	}
+	if err := m.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(runs)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	m.Stop()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(runs) < 2 || runs[0] == runs[1] {
+		t.Fatalf("runDir debe cambiar entre intentos: %v", runs)
+	}
+	if fi, err := os.Stat(filepath.Dir(runs[0])); err != nil || !fi.IsDir() {
+		t.Fatalf("dir de segmentos perdido: %v", err)
 	}
 }

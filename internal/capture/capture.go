@@ -132,6 +132,26 @@ type Manager struct {
 	ffAudioDone chan struct{}
 	failedErr   error
 
+	// startProcesses arranca los procesos de una corrida en runDir. Es un hook
+	// para pruebas: nil usa el arranque real (ffmpeg video+audio y grabador).
+	startProcesses func(ctx context.Context, runDir string) error
+	// restartLimit es el número máximo de reinicios seguidos de la captura antes
+	// de rendirse con ErrCaptureDied. Cero usa maxRestartAttempts.
+	restartLimit int
+	// restartCount acumula reinicios desde el último arranque correcto; lo lleva
+	// el supervisor.
+	restartCount int
+
+	// runMu serializa arranque/reinicio con Stop para que el supervisor no
+	// levante procesos mientras se está cerrando la captura.
+	runMu sync.Mutex
+
+	// fatal es cerrado cuando el supervisor agota los reinicios y la captura
+	// queda irrecuperable; el daemon lo observa para salir con error y dejar que
+	// systemd lo reinicie (Restart=on-failure).
+	fatal     chan struct{}
+	fatalOnce sync.Once
+
 	mu        sync.Mutex
 	durations map[string]time.Duration
 	byIndex   map[int]time.Duration
@@ -149,7 +169,7 @@ func (m *Manager) now() time.Time {
 
 // NewManager crea un gestor; Start levanta los procesos.
 func NewManager(cfg Config) *Manager {
-	return &Manager{cfg: cfg, durations: map[string]time.Duration{}, byIndex: map[int]time.Duration{}}
+	return &Manager{cfg: cfg, durations: map[string]time.Duration{}, byIndex: map[int]time.Duration{}, fatal: make(chan struct{})}
 }
 
 func (m *Manager) recorderArgs() []string {
@@ -192,28 +212,58 @@ func (m *Manager) audioArgs(pattern string) []string {
 		"-reset_timestamps", "1", pattern}
 }
 
-// Start crea el directorio de la corrida y levanta dos ffmpeg (video y audio)
-// y el grabador de pantalla alimentando al de video por una pipe. El
-// segmentador de audio va en su propio proceso para que su grafo pulse/amix no
-// bloquee la lectura de la pipe de video (eso duplicaba frames al grabar).
+// Start crea el directorio de la corrida y levanta los procesos de captura.
+// Si un proceso hijo muere después, el supervisor interno reinicia la captura
+// en una corrida nueva (auto-recuperación) hasta restartLimit intentos.
 func (m *Manager) Start(ctx context.Context) error {
 	if err := os.MkdirAll(m.cfg.SegmentsDir, 0o755); err != nil {
 		return fmt.Errorf("crear directorio de segmentos: %w", err)
 	}
-	m.start = time.Now()
-	m.runDir = filepath.Join(m.cfg.SegmentsDir, fmt.Sprintf("run-%d", m.start.UnixNano()))
-	if err := os.MkdirAll(m.runDir, 0o755); err != nil {
+	m.mu.Lock()
+	m.restartCount = 0
+	m.mu.Unlock()
+	if err := m.startOnce(ctx); err != nil {
+		return err
+	}
+	go m.supervise(ctx)
+	return nil
+}
+
+// maxRestartAttempts es el límite por defecto de reinicios seguidos antes de
+// rendirse y dejar ErrCaptureDied a la vista.
+const maxRestartAttempts = 5
+
+// startOnce prepara un runDir nuevo y arranca los procesos de esa corrida.
+func (m *Manager) startOnce(ctx context.Context) error {
+	start := time.Now()
+	runDir := filepath.Join(m.cfg.SegmentsDir, fmt.Sprintf("run-%d", start.UnixNano()))
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
 		return fmt.Errorf("crear directorio de corrida: %w", err)
 	}
-	videoPattern := filepath.Join(m.runDir, "seg-%05d.mkv")
-	audioPattern := filepath.Join(m.runDir, "seg-audio-%05d.mka")
+	m.mu.Lock()
+	m.start = start
+	m.runDir = runDir
+	m.mu.Unlock()
+	if m.startProcesses != nil {
+		return m.startProcesses(ctx, runDir)
+	}
+	return m.startProcessesReal(ctx, runDir)
+}
+
+// startProcessesReal levanta dos ffmpeg (video y audio) y el grabador de
+// pantalla alimentando al de video por una pipe. El segmentador de audio va en
+// su propio proceso para que su grafo pulse/amix no bloquee la lectura de la
+// pipe de video (eso duplicaba frames al grabar).
+func (m *Manager) startProcessesReal(ctx context.Context, runDir string) error {
+	videoPattern := filepath.Join(runDir, "seg-%05d.mkv")
+	audioPattern := filepath.Join(runDir, "seg-audio-%05d.mka")
 
 	r, w, err := os.Pipe()
 	if err != nil {
 		return fmt.Errorf("crear pipe captura: %w", err)
 	}
 
-	logPath := filepath.Join(m.runDir, "capture.log")
+	logPath := filepath.Join(runDir, "capture.log")
 	logFile, err := os.Create(logPath)
 	if err != nil {
 		r.Close()
@@ -259,9 +309,100 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.wfDone = make(chan struct{})
 	go m.watch("grabador de pantalla", m.wf, m.wfDone)
 	w.Close()
-	log.Printf("captura iniciada en %s (salida %q, segmentos de %ds)", m.runDir, m.cfg.Output, m.cfg.SegmentSeconds)
+	log.Printf("captura iniciada en %s (salida %q, segmentos de %ds)", runDir, m.cfg.Output, m.cfg.SegmentSeconds)
 	return nil
 }
+
+// supervise vigila la captura y la reinicia cuando muere un proceso hijo.
+// Cada reinicio seguido consume un intento; tras restartLimit se rinde y deja
+// ErrCaptureDied a la vista. Una captura que permanece viva stabilizationWindow
+// reinicia el contador, para que un fallo aislado de hace horas no agote el cupo.
+func (m *Manager) supervise(ctx context.Context) {
+	m.mu.Lock()
+	limit := m.restartLimit
+	m.mu.Unlock()
+	if limit <= 0 {
+		limit = maxRestartAttempts
+	}
+	lastStart := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(supervisePoll):
+		}
+		m.mu.Lock()
+		failed := m.failedErr
+		stopped := m.stopped
+		runDir := m.runDir
+		if failed == nil && m.restartCount > 0 && time.Since(lastStart) >= stabilizeWindow {
+			m.restartCount = 0
+		}
+		m.mu.Unlock()
+		if !stopped && failed == nil && runDir != "" {
+			if _, err := os.Stat(runDir); os.IsNotExist(err) {
+				m.noteExit("directorio de corrida "+filepath.Base(runDir), err)
+			}
+		}
+		if stopped {
+			return
+		}
+		if failed == nil {
+			continue
+		}
+		m.mu.Lock()
+		fails := m.restartCount + 1
+		m.restartCount = fails
+		m.mu.Unlock()
+		if fails > limit {
+			m.mu.Lock()
+			m.failedErr = fmt.Errorf("%w: %v (tras %d reinicios)", ErrCaptureDied, failed, limit)
+			m.mu.Unlock()
+			log.Printf("captura: límite de %d reinicios agotado, no se recupera", limit)
+			m.fatalOnce.Do(func() { close(m.fatal) })
+			return
+		}
+		// Backoff acotado: 1s, 2s, 4s… con techo de 8s.
+		delay := time.Second << min(fails-1, 3)
+		log.Printf("captura caída (%v); reintento %d/%d en %s", failed, fails, limit, delay)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		// Si mientras esperábamos alguien detuvo la captura, no arrancamos otra.
+		m.mu.Lock()
+		if m.stopped {
+			m.mu.Unlock()
+			return
+		}
+		m.failedErr = nil // un nuevo arranque parte limpio
+		m.mu.Unlock()
+		m.runMu.Lock()
+		m.mu.Lock()
+		stopped = m.stopped
+		m.mu.Unlock()
+		var err error
+		if !stopped {
+			lastStart = time.Now()
+			err = m.startOnce(ctx)
+		}
+		m.runMu.Unlock()
+		if err != nil {
+			m.mu.Lock()
+			if m.failedErr == nil {
+				m.failedErr = fmt.Errorf("%w: %v", ErrCaptureDied, err)
+			}
+			m.mu.Unlock()
+		}
+	}
+}
+
+// Ventana de estabilización y sondeo del supervisor de captura.
+const (
+	supervisePoll   = 200 * time.Millisecond
+	stabilizeWindow = 30 * time.Second
+)
 
 // watch espera a un proceso hijo y registra su muerte si no es un cierre ordenado.
 func (m *Manager) watch(name string, cmd *exec.Cmd, done chan struct{}) {
@@ -283,13 +424,31 @@ func (m *Manager) noteExit(name string, err error) {
 }
 
 // RunDir devuelve el directorio de la corrida en curso.
-func (m *Manager) RunDir() string { return m.runDir }
+func (m *Manager) RunDir() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.runDir
+}
+
+// Fatal devuelve un canal que se cierra cuando la captura quedó irrecuperable
+// tras agotar los reinicios. El daemon debe entonces salir con error para que
+// systemd lo reinicie; si nadie lo observa, la captura sigue muerta.
+func (m *Manager) Fatal() <-chan struct{} { return m.fatal }
 
 // Stop interrumpe grabador y segmentadores y espera a que cierren los archivos.
+// Toma runMu para esperar a que el supervisor no esté arrancando otra corrida.
 func (m *Manager) Stop() {
 	m.mu.Lock()
 	m.stopped = true
 	m.mu.Unlock()
+	m.runMu.Lock()
+	defer m.runMu.Unlock()
+	m.stopProcesses()
+}
+
+// stopProcesses señala y espera a los procesos de la corrida actual. El
+// llamante sostiene runMu si quiere impedir que el supervisor arranque otros.
+func (m *Manager) stopProcesses() {
 	if m.wf != nil && m.wf.Process != nil && m.wfDone != nil {
 		m.wf.Process.Signal(os.Interrupt)
 		select {
@@ -318,8 +477,11 @@ func (m *Manager) Stop() {
 			<-proc.done
 		}
 	}
-	if m.runDir != "" {
-		removeEmptySegments(m.runDir)
+	m.mu.Lock()
+	runDir := m.runDir
+	m.mu.Unlock()
+	if runDir != "" {
+		removeEmptySegments(runDir)
 	}
 }
 
@@ -418,12 +580,19 @@ func (m *Manager) probeDuration(ctx context.Context, path string) (time.Duration
 func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 	m.mu.Lock()
 	failed := m.failedErr
+	runDir := m.runDir
+	start := m.start
 	m.mu.Unlock()
 	if failed != nil {
 		return nil, failed
 	}
-	entries, err := os.ReadDir(m.runDir)
+	entries, err := os.ReadDir(runDir)
 	if err != nil {
+		// El directorio de la corrida desapareció (barrido de /tmp, borrado
+		// externo): la captura está muerta aunque los procesos sigan vivos.
+		if os.IsNotExist(err) {
+			m.noteExit("directorio de corrida "+filepath.Base(runDir), err)
+		}
 		return nil, fmt.Errorf("listar segmentos: %w", err)
 	}
 	var files []segmentFile
@@ -432,10 +601,10 @@ func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 	audioPaths := map[int]string{}
 	for _, e := range entries {
 		if audio, idx, ok := parseSegmentEntry(e.Name()); audio {
-			audioPaths[idx] = filepath.Join(m.runDir, e.Name())
+			audioPaths[idx] = filepath.Join(runDir, e.Name())
 			continue
 		} else if ok {
-			paths[idx] = filepath.Join(m.runDir, e.Name())
+			paths[idx] = filepath.Join(runDir, e.Name())
 			if idx > maxIdx {
 				maxIdx = idx
 			}
@@ -477,7 +646,7 @@ func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 	// (mayor índice) no está en audioPaths todavía con su duración estable: se
 	// incluye si está cerrado (no running) y su duración se probó antes.
 	audioSegs := m.audioTimeline(ctx, audioPaths, running)
-	segments := BuildTimeline(m.start, files, history)
+	segments := BuildTimeline(start, files, history)
 	for i := range segments {
 		segments[i].AudioPaths, segments[i].AudioStart, segments[i].AudioCovered = overlappingAudio(segments[i].Start, segments[i].End(), audioSegs)
 	}
@@ -616,7 +785,10 @@ func (m *Manager) Prune(ctx context.Context) error {
 			}
 		}
 	}
-	if entries, err := os.ReadDir(m.runDir); err == nil {
+	m.mu.Lock()
+	pruneRunDir := m.runDir
+	m.mu.Unlock()
+	if entries, err := os.ReadDir(pruneRunDir); err == nil {
 		for _, e := range entries {
 			audio, _, ok := parseSegmentEntry(e.Name())
 			if !ok || !audio {
@@ -626,7 +798,7 @@ func (m *Manager) Prune(ctx context.Context) error {
 			if err != nil || !info.ModTime().Before(cutoff) {
 				continue
 			}
-			path := filepath.Join(m.runDir, e.Name())
+			path := filepath.Join(pruneRunDir, e.Name())
 			if keepAudio[path] {
 				continue
 			}
@@ -642,13 +814,21 @@ func (m *Manager) Prune(ctx context.Context) error {
 func (m *Manager) RunMaintainer(ctx context.Context) {
 	t := time.NewTicker(2 * time.Second)
 	defer t.Stop()
+	var lastErr string
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 			if err := m.Prune(ctx); err != nil {
-				log.Printf("poda de segmentos: %v", err)
+				// Un mismo error repetido cada 2 s inunda el journal mientras el
+				// supervisor reintenta: se registra solo cuando cambia.
+				if msg := err.Error(); msg != lastErr {
+					log.Printf("poda de segmentos: %v", err)
+					lastErr = msg
+				}
+			} else {
+				lastErr = ""
 			}
 		}
 	}

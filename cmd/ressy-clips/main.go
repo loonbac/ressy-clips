@@ -264,7 +264,26 @@ func main() {
 		}
 	}
 
+	// Si la captura queda irrecuperable tras agotar los reinicios, salir con
+	// error para que systemd relance el servicio (Restart=on-failure). Sin esto
+	// el daemon seguiría vivo con la captura muerta y ningún clip podría salir.
+	if mgr != nil {
+		select {
+		case <-ctx.Done():
+		case <-mgr.Fatal():
+			log.Println("captura irrecuperable: saliendo para que systemd reinicie el servicio")
+			stop() // cancela el contexto: la voz y el resto de goroutines terminan ordenadamente
+		}
+	}
 	<-ctx.Done()
+	if mgr != nil {
+		select {
+		case <-mgr.Fatal():
+			mgr.Stop() // os.Exit no ejecuta defers: parar procesos a mano antes de salir
+			os.Exit(1)
+		default:
+		}
+	}
 	log.Println("cerrando…")
 }
 
