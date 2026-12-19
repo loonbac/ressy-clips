@@ -37,6 +37,7 @@
                   pkgs.wf-recorder
                   pkgs.whisper-cpp
                   pkgs.ffmpeg
+                  pkgs.pipewire
                 ]}
             '';
 
@@ -70,6 +71,7 @@
               pkgs.wf-recorder
               pkgs.whisper-cpp
               pkgs.ffmpeg
+              pkgs.pipewire
             ];
           };
         }
