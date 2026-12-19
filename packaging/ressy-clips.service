@@ -1,0 +1,16 @@
+# Servicio de usuario listo para usar sin NixOS/home-manager.
+# Instalar: cp packaging/ressy-clips.service ~/.config/systemd/user/
+#           systemctl --user daemon-reload && systemctl --user enable --now ressy-clips
+# Ajusta ExecStart a la ruta real del binario en tu sistema.
+[Unit]
+Description=ressy-clips — clips por voz a 1080p60
+After=pipewire.service wireplumber.service
+Wants=pipewire.service wireplumber.service
+
+[Service]
+ExecStart=/run/current-system/sw/bin/ressy-clips daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
