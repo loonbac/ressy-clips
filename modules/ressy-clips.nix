@@ -49,6 +49,10 @@ in
       ];
       environment = {
         WAYLAND_DISPLAY = cfg.waylandDisplay;
+        # El user manager no siempre trae el PATH del sistema (niri/notify-send
+        # viven ahí; sin esto la autodetección de salida y las notificaciones
+        # fallan en silencio dentro del servicio).
+        PATH = "/run/wrappers/bin:/run/current-system/sw/bin";
       };
       serviceConfig = {
         ExecStart = "${lib.getExe cfg.package} daemon";
