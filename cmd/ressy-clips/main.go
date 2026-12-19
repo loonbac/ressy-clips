@@ -179,7 +179,10 @@ func main() {
 		}
 		refs := make([]clips.SegmentRef, len(segs)) // ya cubierto o vencido el plazo: Extract juzga
 		for i, s := range segs {
-			refs[i] = clips.SegmentRef{Path: s.Path, AudioPath: s.AudioPath, Start: s.Start, Duration: s.Duration}
+			refs[i] = clips.SegmentRef{
+				Path: s.Path, AudioPaths: s.AudioPaths, AudioStart: s.AudioStart, AudioCovered: s.AudioCovered,
+				AudioExpected: s.AudioExpected, Start: s.Start, Duration: s.Duration,
+			}
 		}
 		name := end.Format("2006-01-02_15-04-05") + ".mp4"
 		out := filepath.Join(*clipsDir, name)

@@ -40,12 +40,21 @@ type Config struct {
 }
 
 // Segment es un archivo de segmento cerrado con su inicio en la línea de tiempo.
+// AudioExpected indica que la corrida levanta segmentador de audio: un hueco
+// de audio debe fallar la extracción, no degradarse en silencio a video solo.
+// AudioPaths lista los segmentos de audio que SE SOLAPAN por reloj de pared con
+// [Start, End]; AudioStart es el inicio del primero (cero si no hay audio) y
+// AudioCovered dice si el audio cubre el segmento completo (con tolerancia
+// audioCoverTolerance en cada borde).
 type Segment struct {
-	Path      string
-	AudioPath string
-	Index     int
-	Start     time.Time
-	Duration  time.Duration
+	Path          string
+	AudioPaths    []string
+	AudioStart    time.Time
+	AudioCovered  bool
+	AudioExpected bool
+	Index         int
+	Start         time.Time
+	Duration      time.Duration
 }
 
 // End devuelve el instante en que termina el segmento.
@@ -53,11 +62,26 @@ func (s Segment) End() time.Time { return s.Start.Add(s.Duration) }
 
 // segmentFile es un archivo de segmento antes de situarlo en la línea de tiempo.
 type segmentFile struct {
-	Path      string
-	AudioPath string
-	Index     int
-	Duration  time.Duration
+	Path          string
+	AudioPaths    []string
+	AudioStart    time.Time
+	AudioCovered  bool
+	AudioExpected bool
+	Index         int
+	Duration      time.Duration
 }
+
+// audioSegInfo es un segmento de audio ya situado en la línea de tiempo.
+type audioSegInfo struct {
+	Path  string
+	Start time.Time
+	End   time.Time
+}
+
+// audioCoverTolerance es la tolerancia en cada borde para considerar que el
+// audio cubre un segmento de video: los dos procesos no cierran al mismo
+// instante y el primero/último paquete puede quedar unos ms dentro o fuera.
+const audioCoverTolerance = 300 * time.Millisecond
 
 // BuildTimeline sitúa archivos en orden por su duración acumulada desde start.
 // history aporta la duración de segmentos ya podados (por índice) para que la
@@ -75,7 +99,7 @@ func BuildTimeline(start time.Time, files []segmentFile, history map[int]time.Du
 		at = at.Add(history[idx]) // 0 si no se conoce: no desplaza
 	}
 	for _, f := range sorted {
-		out = append(out, Segment{Path: f.Path, AudioPath: f.AudioPath, Index: f.Index, Start: at, Duration: f.Duration})
+		out = append(out, Segment{Path: f.Path, AudioPaths: f.AudioPaths, AudioStart: f.AudioStart, AudioCovered: f.AudioCovered, AudioExpected: f.AudioExpected, Index: f.Index, Start: at, Duration: f.Duration})
 		at = at.Add(f.Duration)
 	}
 	return out
@@ -311,6 +335,33 @@ func parseIndex(name string) (int, bool) {
 	return n, err == nil
 }
 
+// overlappingAudio devuelve los segmentos de audio cuyo intervalo [Start, End]
+// se solapa (pos interior) con [start, end], en orden de la lista recibida.
+// firstStart es el inicio del primero (cero si no hay solape) y covered indica
+// que el primero empieza a lo sumo audioCoverTolerance después de start y el
+// último acaba a lo sumo audioCoverTolerance antes de end.
+func overlappingAudio(start, end time.Time, audioSegs []audioSegInfo) (paths []string, firstStart time.Time, covered bool) {
+	var lastEnd time.Time
+	for _, a := range audioSegs {
+		if !a.End.After(start) || !a.Start.Before(end) {
+			continue
+		}
+		if len(paths) == 0 {
+			firstStart = a.Start
+		}
+		paths = append(paths, a.Path)
+		if a.End.After(lastEnd) {
+			lastEnd = a.End
+		}
+	}
+	if len(paths) == 0 {
+		return nil, time.Time{}, false
+	}
+	covered = !firstStart.After(start.Add(audioCoverTolerance)) &&
+		!lastEnd.Before(end.Add(-audioCoverTolerance))
+	return paths, firstStart, covered
+}
+
 func (m *Manager) probeDuration(ctx context.Context, path string) (time.Duration, error) {
 	out, err := exec.CommandContext(ctx, m.cfg.FFProbeBin, "-v", "error",
 		"-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path).Output()
@@ -327,10 +378,13 @@ func (m *Manager) probeDuration(ctx context.Context, path string) (time.Duration
 // Segments devuelve los segmentos cerrados ya situados en la línea de tiempo.
 // El segmento que se está escribiendo se excluye: su duración aún no es estable.
 //
-// Emparejamiento por índice desde el segmento 0: ambos ffmpeg arrancan juntos
-// con el mismo -segment_time y -reset_timestamps, así que seg-NNNNN.mkv y
-// seg-audio-NNNNN.mka comparten índice. Una diferencia de uno al final (mientras
-// se graba) solo deja el último AudioPath vacío; el prefijo común queda alineado.
+// Emparejamiento por solape de reloj de pared: los segmentadores de video y
+// audio no cortan al mismo ritmo (los timestamps del matroska que llegan por
+// pipe hacen que segment_time=2 corte a ~4,17 s en video, mientras el audio por
+// pulse corta a 2,0 s), así que emparejar por índice falla siempre. El audio se
+// sitúa en su propia línea de tiempo: el primero empieza en (mtime − duración)
+// y cada siguiente en el fin del anterior (mtime ≈ cierre ≈ inicio+duración).
+// Cada video toma todos los segmentos de audio que se solapan con su intervalo.
 func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 	m.mu.Lock()
 	failed := m.failedErr
@@ -377,7 +431,7 @@ func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 			m.byIndex[idx] = d
 			m.mu.Unlock()
 		}
-		files = append(files, segmentFile{Path: path, AudioPath: audioPaths[idx], Index: idx, Duration: d})
+		files = append(files, segmentFile{Path: path, AudioExpected: true, Index: idx, Duration: d})
 	}
 	m.mu.Lock()
 	history := make(map[int]time.Duration, len(m.byIndex))
@@ -385,11 +439,81 @@ func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 		history[k] = v
 	}
 	m.mu.Unlock()
-	return BuildTimeline(m.start, files, history), nil
+	// Línea de tiempo de audio por solape con la de video. El segmento abierto
+	// (mayor índice) no está en audioPaths todavía con su duración estable: se
+	// incluye si está cerrado (no running) y su duración se probó antes.
+	audioSegs := m.audioTimeline(ctx, audioPaths, running)
+	segments := BuildTimeline(m.start, files, history)
+	for i := range segments {
+		segments[i].AudioPaths, segments[i].AudioStart, segments[i].AudioCovered = overlappingAudio(segments[i].Start, segments[i].End(), audioSegs)
+	}
+	return segments, nil
+}
+
+// audioTimeline sitúa los archivos de audio en la línea de tiempo a partir del
+// mtime del primero (≈ cierre ≈ inicio+duración) y la duración acumulada.
+// Devuelve los segmentos con duración conocida, en orden de índice. Si el
+// último está aún abierto (running) se omite, igual que sucede con el video.
+func (m *Manager) audioTimeline(ctx context.Context, audioPaths map[int]string, running bool) []audioSegInfo {
+	idxs := make([]int, 0, len(audioPaths))
+	maxIdx := -1
+	for idx := range audioPaths {
+		idxs = append(idxs, idx)
+		if idx > maxIdx {
+			maxIdx = idx
+		}
+	}
+	sort.Ints(idxs)
+	type audioFile struct {
+		path     string
+		mtime    time.Time
+		duration time.Duration
+	}
+	var files []audioFile
+	for _, idx := range idxs {
+		if running && idx == maxIdx {
+			continue // aún abierto
+		}
+		path := audioPaths[idx]
+		m.mu.Lock()
+		d, cached := m.durations[path]
+		m.mu.Unlock()
+		if !cached {
+			var err error
+			d, err = m.probeDuration(ctx, path)
+			if err != nil {
+				continue
+			}
+			m.mu.Lock()
+			m.durations[path] = d
+			m.mu.Unlock()
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		files = append(files, audioFile{path: path, mtime: info.ModTime(), duration: d})
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	// El primer audio empieza en (cierre − duración); los siguientes encadenan
+	// por duración acumulada del anterior para no arrastrar el error de mtime
+	// de cada segmento.
+	start := files[0].mtime.Add(-files[0].duration)
+	out := make([]audioSegInfo, 0, len(files))
+	for _, f := range files {
+		end := start.Add(f.duration)
+		out = append(out, audioSegInfo{Path: f.path, Start: start, End: end})
+		start = end
+	}
+	return out
 }
 
 // Prune borra los segmentos anteriores a la retención configurada, junto con
-// su audio emparejado (seg-audio-NNNNN.mka).
+// su audio emparejado (seg-audio-NNNNN.mka). Después barre los seg-audio-*.mka
+// huérfanos por mtime contra el mismo corte de retención, aunque no tengan
+// video emparejado (p. ej. si el video ya se podó o nunca existió).
 func (m *Manager) Prune(ctx context.Context) error {
 	segs, err := m.Segments(ctx)
 	if err != nil {
@@ -402,13 +526,27 @@ func (m *Manager) Prune(ctx context.Context) error {
 				// byIndex conserva la duración: sin ella, los segmentos
 				// siguientes se situarían demasiado pronto en la línea de tiempo.
 				log.Printf("segmento podado %s", filepath.Base(s.Path))
-				audioPath := s.AudioPath
-				if audioPath == "" {
-					audioPath = filepath.Join(m.runDir, fmt.Sprintf("seg-audio-%05d.mka", s.Index))
+				for _, audioPath := range s.AudioPaths {
+					if err := os.Remove(audioPath); err == nil {
+						log.Printf("segmento de audio podado %s", filepath.Base(audioPath))
+					}
 				}
-				if err := os.Remove(audioPath); err == nil {
-					log.Printf("segmento de audio podado %s", filepath.Base(audioPath))
-				}
+			}
+		}
+	}
+	if entries, err := os.ReadDir(m.runDir); err == nil {
+		for _, e := range entries {
+			audio, _, ok := parseSegmentEntry(e.Name())
+			if !ok || !audio {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil || !info.ModTime().Before(cutoff) {
+				continue
+			}
+			path := filepath.Join(m.runDir, e.Name())
+			if err := os.Remove(path); err == nil {
+				log.Printf("segmento de audio podado %s", filepath.Base(path))
 			}
 		}
 	}
