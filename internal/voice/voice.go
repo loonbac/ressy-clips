@@ -103,32 +103,51 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 			// cuando el usuario dejó de hablar y no al llegar el texto.
 			end := time.Now()
 			go func(samples []int16, end time.Time) {
-				if isTonal(samples) {
+				// Wake primero: si «Ressy» suena en alguna parte del enunciado,
+				// los gates de promedio no castigan el resto (p. ej. tarareo
+				// antes de la orden en el mismo segmento).
+				wakeOff, wake := wakeOffset(samples)
+				if !wake && isTonal(samples) {
 					// Tarareo/canto sin palabras: ni se transcribe (con prompt,
 					// whisper alucinaba «Ressy, clipea un minuto» sobre la melodía).
 					log.Printf("descartado: tono sostenido (tarareo/música), no es voz")
 					return
 				}
-				if !hasVoicedStructure(samples) {
+				if !wake && !hasVoicedStructure(samples) {
 					// Carraspera/tos/ruido aperiódico: sin frames con pitch no hay
 					// voz que transcribir (el prompt inventaba la orden igual).
 					log.Printf("descartado: sin estructura de voz (ruido/carraspera)")
 					return
 				}
-				if !hasSyllableStructure(samples) {
+				if !wake && !hasSyllableStructure(samples) {
 					// Una sola ráfaga (carraspera con algo de voicing, golpe,
 					// aplauso): una orden hablada tiene varios núcleos silábicos.
 					log.Printf("descartado: sin estructura silábica (sonido impulsivo)")
 					return
 				}
-				// Wake acústico: si suena a «Ressy» en esta voz, la pasada con
-				// prompt basta; si no, mandan los votos sin sesgo de abajo.
-				wake := wakeLikely(samples)
 				normalizeUtterance(samples) // nivel parejo lejos/cerca del micrófono, sin recortar
 				text, err := tr.Transcribe(ctx, samples, DefaultSampleRate)
 				if err != nil {
 					log.Printf("transcripción: %v", err)
 					return
+				}
+				// Rescate por wake: si hay «Ressy» pero la transcripción del
+				// segmento completo no parsea (p. ej. tarareo previo que corta a
+				// whisper), se re-transcribe desde el wake hasta +4 s.
+				if wake {
+					if _, perr := grammar.Parse(text, 30*time.Second, 5*time.Minute); perr != nil {
+						end := wakeOff + 4*DefaultSampleRate
+						if end > len(samples) {
+							end = len(samples)
+						}
+						sub := append([]int16(nil), samples[wakeOff:end]...)
+						normalizeUtterance(sub)
+						if text2, err2 := tr.Transcribe(ctx, sub, DefaultSampleRate); err2 == nil {
+							if _, perr2 := grammar.Parse(text2, 30*time.Second, 5*time.Minute); perr2 == nil {
+								text = text2
+							}
+						}
+					}
 				}
 				// Confirmación anti-alucinación por votación 2 de 3: el prompt
 				// de órdenes propone; las pasadas sin sesgo (neutro y sin
