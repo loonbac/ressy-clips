@@ -801,3 +801,61 @@ func TestRunSkipsASRForLongUtteranceWithoutWake(t *testing.T) {
 		t.Fatalf("el ASR se invocó %d veces para un enunciado largo sin wake", ct.calls)
 	}
 }
+
+// Las cuatro órdenes reales de 13:12-13:13 (transcripción del enunciado
+// completo, sin recorte): el gate debe aceptarlas. Con el recorte desde el
+// offset del DTW whisper alucinaba «¡Suscríbete!»/«¡Esto!» y se perdían.
+func TestRealOrdersFullTextAccepted(t *testing.T) {
+	cases := []struct {
+		name, primary, neutral, noprompt string
+		dist, plateau                    float64
+		offMs, w28                       int
+	}{
+		{"131227", "Ressy, clipea 15 segundos.", "Recyclipé a 15 segundos.", "Recyclipé a 15 segundos.", 23.9, 26.3, 1300, 4},
+		{"131250", "Ressy, clipea quince segundos.", "Recyclipé a 15 segundos.", "Recyclipé a 15 segundos.", 24.2, 26.7, 1350, 3},
+		{"131307", "Ressy, clipea esto.", "Prociclipé esto.", "Prociclipé esto.", 23.2, 25.0, 700, 5},
+		{"131326", "Ressy, saca un clip de esto.", "Reciza el clip de esto.", "Reciza el clip de esto.", 20.4, 22.7, 1000, 5},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if !fastAccept(tc.primary, tc.neutral, tc.noprompt, tc.dist, tc.offMs, tc.plateau, tc.w28) {
+				t.Errorf("fastAccept debe aceptar la orden real con texto completo (%q)", tc.primary)
+			}
+		})
+	}
+}
+
+// La pasada sin sesgo que decide el gate debe recibir el enunciado COMPLETO:
+// recortar desde wakeOffset parte la frase cuando el offset es un falso mínimo
+// del DTW (medido 2026-12-19 13:12-13:13: «Resy, clipea esto.» llegaba como
+// «¡Esto!»).
+func TestUnbiasedPassGetsFullUtterance(t *testing.T) {
+	tr := &lengthRecordingTranscriber{}
+	called, _ := runOneUtterance(t, tr, speechLikeFrames(t))
+	_ = called
+	if tr.neutralLen == 0 {
+		t.Fatal("la pasada neutra no se llamó")
+	}
+	if tr.primaryLen != tr.neutralLen {
+		t.Fatalf("la pasada sin sesgo debe recibir el enunciado completo: primario=%d muestras neutral=%d", tr.primaryLen, tr.neutralLen)
+	}
+}
+
+type lengthRecordingTranscriber struct {
+	primaryLen  int
+	neutralLen  int
+	noPromptLen int
+}
+
+func (l *lengthRecordingTranscriber) Transcribe(ctx context.Context, s []int16, sr int) (string, error) {
+	l.primaryLen = len(s)
+	return "Resy, clipea esto.", nil
+}
+func (l *lengthRecordingTranscriber) TranscribeNeutral(ctx context.Context, s []int16, sr int) (string, error) {
+	l.neutralLen = len(s)
+	return "Recyclipea esto.", nil
+}
+func (l *lengthRecordingTranscriber) TranscribeNoPrompt(ctx context.Context, s []int16, sr int) (string, error) {
+	l.noPromptLen = len(s)
+	return "Recyclepea esto.", nil
+}
