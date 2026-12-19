@@ -127,7 +127,7 @@ type blockingTranscriber struct {
 func (b *blockingTranscriber) Transcribe(ctx context.Context, samples []int16, sampleRate int) (string, error) {
 	b.entered <- struct{}{}
 	<-b.release
-	return "Ressy, clipea esto", nil
+	return "hola", nil
 }
 func TestRunDoesNotBlockOnTranscription(t *testing.T) {
 	frames := make(chan []int16, 1000)
@@ -229,6 +229,12 @@ type orderTranscriber struct{ text string }
 func (o orderTranscriber) Transcribe(ctx context.Context, s []int16, sr int) (string, error) {
 	return o.text, nil
 }
+func (o orderTranscriber) TranscribeNeutral(ctx context.Context, s []int16, sr int) (string, error) {
+	return o.text, nil
+}
+func (o orderTranscriber) TranscribeNoPrompt(ctx context.Context, s []int16, sr int) (string, error) {
+	return o.text, nil
+}
 
 func sineFrame(freq float64, amp int16) []int16 {
 	f := make([]int16, FrameSamples)
@@ -310,11 +316,21 @@ func TestRunRejectsUnconfirmedHallucination(t *testing.T) {
 	}
 }
 
-func TestRunAcceptsWhenNoPromptConfirms(t *testing.T) {
-	// La pasada neutra garblea («Recicle peso») pero la sin prompt sí oye la orden.
-	called, text := runOneUtterance(t, confirmFake{primary: "Ressy, clipea esto", neutral: "Recicle peso", noPrompt: "Resi, clipea esto"}, speechLikeFrames(t))
-	if !called || text != "Resi, clipea esto" {
-		t.Fatalf("confirmada por sin-prompt no aceptada: called=%v text=%q", called, text)
+func TestRunRejectsWhenOnlyOneVerifierConfirms(t *testing.T) {
+	// La pasada neutra garblea («Recicle peso») y la sin prompt sí oye la orden:
+	// sin wake de audio una sola confirmación no basta (regla anti-alucinación).
+	called, _ := runOneUtterance(t, confirmFake{primary: "Ressy, clipea esto", neutral: "Recicle peso", noPrompt: "Resi, clipea esto"}, speechLikeFrames(t))
+	if called {
+		t.Fatal("una sola confirmación no debe bastar sin wake de audio")
+	}
+}
+
+func TestRunRejectsHallucinationWithZeroVerifiers(t *testing.T) {
+	// Aunque la distancia de wake caiga en zona gris, el wake no acepta por sí
+	// solo: si ambas pasadas sin sesgo garblean, la alucinación se rechaza.
+	called, _ := runOneUtterance(t, confirmFake{primary: "Ressy, clipea un minuto", neutral: "(música)", noPrompt: "(ruido)"}, speechLikeFrames(t))
+	if called {
+		t.Fatal("una alucinación sin verificadores no debe llegar al handler")
 	}
 }
 
@@ -328,6 +344,95 @@ func TestWriteWAVHeader(t *testing.T) {
 	wav := writeWAV([]int16{1, -1, 100}, 16000)
 	if len(wav) != 44+6 || string(wav[:4]) != "RIFF" || string(wav[8:12]) != "WAVE" {
 		t.Fatalf("WAV mal formado: %d bytes", len(wav))
+	}
+}
+
+func TestConfirmOrder_AcceptsWakeFastPathWithZeroVerifiers(t *testing.T) {
+	got := confirmOrder("Ressy, clipea 15 segundos", "(música)", "(ruido)", 18.6, true, 300, 30*time.Second, 5*time.Minute)
+	if got != "Ressy, clipea 15 segundos" {
+		t.Fatalf("ruta rápida con wake cercano y temprano debe confirmar, got %q", got)
+	}
+}
+
+func TestConfirmOrder_RejectsWakeFastPathWithLateOffsetAndZeroVerifiers(t *testing.T) {
+	got := confirmOrder("Ressy, clipea 15 segundos", "(música)", "(ruido)", 18.6, true, 3500, 30*time.Second, 5*time.Minute)
+	if got != "" {
+		t.Fatalf("wake tardío sin verificadores no debe confirmar: %q", got)
+	}
+}
+
+func TestConfirmOrder_AcceptsWakeLateOffsetWithBothVerifiersSameDuration(t *testing.T) {
+	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 18.6, true, 3500, 30*time.Second, 5*time.Minute)
+	if got != "Ressy, clipea 15 segundos" {
+		t.Fatalf("ruta de auditoría con ambos verificadores debe confirmar, got %q", got)
+	}
+}
+
+func TestConfirmOrder_RejectsAuditPathWithDifferentDuration(t *testing.T) {
+	// Fuera de la ruta rápida (offset tardío), un verificador con otra duración
+	// no confirma la ruta de auditoría.
+	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 30 segundos", "(música)", 18.6, true, 3500, 30*time.Second, 5*time.Minute)
+	if got != "" {
+		t.Fatalf("duración distinta no debe confirmar: %q", got)
+	}
+}
+
+func TestConfirmOrder_AcceptsWakeGrayWithBothVerifiersSameDuration(t *testing.T) {
+	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 24.0, true, 3500, 30*time.Second, 5*time.Minute)
+	if got != "Ressy, clipea 15 segundos" {
+		t.Fatalf("zona gris con ambos verificadores debe confirmar, got %q", got)
+	}
+}
+
+func TestConfirmOrder_AcceptsNoWakeWithBothVerifiersSameDuration(t *testing.T) {
+	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 21.5, false, 0, 30*time.Second, 5*time.Minute)
+	if got != "Ressy, clipea 15 segundos" {
+		t.Fatalf("esperaba confirmación, got %q", got)
+	}
+}
+
+func TestConfirmOrder_RejectsNoWakeWithOneVerifier(t *testing.T) {
+	got := confirmOrder("Ressy, clipea 15 segundos", "Recicle peso", "Resi, clipea 15 segundos", 21.5, false, 0, 30*time.Second, 5*time.Minute)
+	if got != "" {
+		t.Fatalf("una sola confirmación no basta: %q", got)
+	}
+}
+
+func TestConfirmOrder_RejectsWakeDistanceTooFar(t *testing.T) {
+	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 26.0, false, 0, 30*time.Second, 5*time.Minute)
+	if got != "" {
+		t.Fatalf("distancia >=26 no debe confirmar sin wake: %q", got)
+	}
+	got = confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 30.0, true, 300, 30*time.Second, 5*time.Minute)
+	if got != "" {
+		t.Fatalf("distancia lejana no debe confirmar ni con wake: %q", got)
+	}
+}
+
+func TestConfirmOrder_RejectsGarbledVerifier(t *testing.T) {
+	got := confirmOrder("Ressy, clipea 15 segundos", "(música)", "(ruido)", 21.5, false, 0, 30*time.Second, 5*time.Minute)
+	if got != "" {
+		t.Fatalf("verificador garbled no debe confirmar: %q", got)
+	}
+}
+
+func TestCollapseRepeatedSentences(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want string
+	}{
+		{"triple a single", "Ressy, clipea. Ressy, clipea. Ressy, clipea.", "Ressy, clipea."},
+		{"double keeps trailing period", "Ressy, clipea un minuto. Ressy, clipea un minuto.", "Ressy, clipea un minuto."},
+		{"A B A preserved", "Ressy, clipea. otra cosa. Ressy, clipea.", "Ressy, clipea. otra cosa. Ressy, clipea."},
+		{"no period text unchanged", "Ressy, clipea esto", "Ressy, clipea esto"},
+		{"no period duplicate collapses", "Ressy, clipea. Ressy, clipea", "Ressy, clipea"},
+		{"normal text unchanged", "Ressy, clipea quince segundos.", "Ressy, clipea quince segundos."},
+	}
+	for _, tc := range cases {
+		if got := collapseRepeatedSentences(tc.text); got != tc.want {
+			t.Errorf("%s: collapseRepeatedSentences(%q) = %q, quiero %q", tc.name, tc.text, got, tc.want)
+		}
 	}
 }
 

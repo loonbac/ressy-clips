@@ -36,6 +36,67 @@ type ConfirmTranscriber interface {
 	TranscribeNoPrompt(ctx context.Context, samples []int16, sampleRate int) (string, error)
 }
 
+const (
+	wakeConfirmMaxDist = 22.0
+	nearMissMaxDist    = 26.0
+	wakeFastPathMaxMs  = 1500
+)
+
+// collapseRepeatedSentences colapsa frases idénticas consecutivas: el ASR
+// primario a veces repite el mismo comando («Ressy, clipea. Ressy, clipea.») y
+// un segmento fusionado puede contener dos repeticiones legítimas. Conserva
+// solo la primera de cada racha; las repeticiones no consecutivas (A B A) se
+// mantienen intactas.
+func collapseRepeatedSentences(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return text
+	}
+	hadTrailing := strings.HasSuffix(trimmed, ".")
+	parts := strings.Split(trimmed, ".")
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		s := strings.TrimSpace(p)
+		if s == "" {
+			continue
+		}
+		if len(kept) > 0 && kept[len(kept)-1] == s {
+			continue
+		}
+		kept = append(kept, s)
+	}
+	if len(kept) == 0 {
+		return text
+	}
+	out := strings.Join(kept, ". ")
+	if hadTrailing {
+		out += "."
+	}
+	return out
+}
+
+// confirmOrder acepta una orden con aceptación por capas: el primario debe
+// parsear. Ruta rápida: wake de audio, distancia <22 y wake dentro de los
+// primeros 1500 ms (sin verificadores). Ruta de auditoría: distancia <26 y
+// AMBOS verificadores parsean con la misma duración que el primario. Devuelve
+// el texto confirmado o "" si no se confirma.
+func confirmOrder(primaryText, neutralText, noPromptText string, wakeDist float64, wake bool, wakeOffsetMs int, def, max time.Duration) string {
+	primary, err := grammar.Parse(primaryText, def, max)
+	if err != nil {
+		return ""
+	}
+	if wake && wakeDist < wakeConfirmMaxDist && wakeOffsetMs <= wakeFastPathMaxMs {
+		return primaryText
+	}
+	neutral, nErr := grammar.Parse(neutralText, def, max)
+	noPrompt, npErr := grammar.Parse(noPromptText, def, max)
+	if wakeDist < nearMissMaxDist && nErr == nil && npErr == nil &&
+		neutral.Duration == primary.Duration && noPrompt.Duration == primary.Duration {
+		return primaryText
+	}
+	return ""
+}
+
 // AudioFrames captura el micrófono con ffmpeg (pulse → s16le 16 kHz) y emite
 // frames de 20 ms. Cerrar el contexto mata el proceso y cierra el canal.
 func AudioFrames(ctx context.Context, ffmpegBin, micSource string) (<-chan []int16, error) {
@@ -143,6 +204,7 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 					log.Printf("transcripción: %v", err)
 					return
 				}
+				text = collapseRepeatedSentences(text)
 				// Rescate por wake: si hay «Ressy» pero la transcripción del
 				// segmento completo no parsea (p. ej. tarareo previo que corta a
 				// whisper), se re-transcribe desde el wake hasta +4 s.
@@ -155,39 +217,45 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 						sub := append([]int16(nil), samples[wakeOff:end]...)
 						normalizeUtterance(sub)
 						if text2, err2 := tr.Transcribe(ctx, sub, DefaultSampleRate); err2 == nil {
+							text2 = collapseRepeatedSentences(text2)
 							if _, perr2 := grammar.Parse(text2, 30*time.Second, 5*time.Minute); perr2 == nil {
 								text = text2
 							}
 						}
 					}
 				}
-				// Confirmación anti-alucinación por votación 2 de 3: el prompt
-				// de órdenes propone; las pasadas sin sesgo (neutro y sin
-				// prompt) deben confirmar al menos una. El tarareo/la carraspera
-				// solo consiguen el voto del prompt; una orden real repetida en
-				// voz baja puede fallar una pasada y aun así confirmarse en la otra.
-				if _, perr := grammar.Parse(text, 30*time.Second, 5*time.Minute); perr == nil && !wake {
+				// Confirmación anti-alucinación unificada: TODO candidato parseado
+				// (con o sin wake) se contrasta con AMBAS pasadas sin sesgo. El wake
+				// solo relaja la distancia requerida; nunca acepta por sí solo.
+				if cmd, perr := grammar.Parse(text, 30*time.Second, 5*time.Minute); perr == nil {
+					log.Printf("candidato parseado (dist=%.1f, wake=%v, dur=%s): %q", wakeDist, wake, cmd.Duration, text)
+					neutralText, noPromptText := "", ""
 					if ct, ok := tr.(ConfirmTranscriber); ok {
-						confirmed := ""
-						for _, verify := range []func(ctx context.Context, s []int16, sr int) (string, error){
-							ct.TranscribeNeutral, ct.TranscribeNoPrompt,
-						} {
-							vtext, verr := verify(ctx, samples, DefaultSampleRate)
-							if verr != nil {
-								log.Printf("confirmación: %v", verr)
-								continue
-							}
-							if _, verr2 := grammar.Parse(vtext, 30*time.Second, 5*time.Minute); verr2 == nil {
-								confirmed = vtext
-								break
-							}
+						var nErr error
+						neutralText, nErr = ct.TranscribeNeutral(ctx, samples, DefaultSampleRate)
+						if nErr != nil {
+							log.Printf("confirmación neutral: %v", nErr)
+							neutralText = ""
 						}
-						if confirmed == "" {
-							log.Printf("orden no confirmada (votación sin sesgo), descartada: %q", text)
-							return
+						var npErr error
+						noPromptText, npErr = ct.TranscribeNoPrompt(ctx, samples, DefaultSampleRate)
+						if npErr != nil {
+							log.Printf("confirmación sin prompt: %v", npErr)
+							noPromptText = ""
 						}
-						text = confirmed
 					}
+					wakeOffMs := wakeOff * 1000 / DefaultSampleRate
+					confirmed := confirmOrder(text, neutralText, noPromptText, wakeDist, wake, wakeOffMs, 30*time.Second, 5*time.Minute)
+					if confirmed == "" {
+						neutralCmd, nErr := grammar.Parse(neutralText, 30*time.Second, 5*time.Minute)
+						noPromptCmd, npErr := grammar.Parse(noPromptText, 30*time.Second, 5*time.Minute)
+						verifNeutral := nErr == nil
+						verifNoPrompt := npErr == nil
+						mismaDur := verifNeutral && verifNoPrompt && neutralCmd.Duration == cmd.Duration && noPromptCmd.Duration == cmd.Duration
+						log.Printf("orden no confirmada (dist=%.1f wake=%v offset=%dms verif=%v/%v mismaDur=%v): %q", wakeDist, wake, wakeOffMs, verifNeutral, verifNoPrompt, mismaDur, text)
+						return
+					}
+					text = confirmed
 				}
 				log.Printf("transcripción: %q", text)
 				onUtterance(end, text)
