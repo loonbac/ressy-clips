@@ -118,12 +118,29 @@ func Extract(ctx context.Context, ffmpegBin string, segments []SegmentRef, end t
 		"-c", "copy", wholePath}
 	out, err := exec.CommandContext(ctx, ffmpegBin, concatArgs...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("ffmpeg concat: %w: %s", err, strings.TrimSpace(string(out)))
+		// Fallback sin intermedio (p. ej. ENOSPC en temporales): corte directo
+		// sobre el concat. Las pistas pueden nacer desalineadas, pero hay clip.
+		off := windowStart.Sub(chosen[0].Start).Seconds()
+		direct := []string{"-hide_banner", "-loglevel", "error", "-y",
+			"-f", "concat", "-safe", "0", "-i", listFile.Name(),
+			"-ss", strconv.FormatFloat(off, 'f', 3, 64),
+			"-t", strconv.FormatFloat(duration.Seconds(), 'f', 3, 64),
+			"-c", "copy", "-movflags", "+faststart", tmpPath}
+		if out2, err2 := exec.CommandContext(ctx, ffmpegBin, direct...).CombinedOutput(); err2 != nil {
+			return fmt.Errorf("ffmpeg concat: %w: %s (directo: %v: %s)", err, strings.TrimSpace(string(out)), err2, strings.TrimSpace(string(out2)))
+		}
+		if err := copyFile(tmpPath, outPath); err != nil {
+			os.Remove(outPath)
+			return err
+		}
+		return nil
 	}
 	offset := windowStart.Sub(chosen[0].Start).Seconds()
+	// El -ss de entrada arranca en el keyframe previo (<=0,5 s antes, GOP de
+	// captura Framerate/2): se extiende 500 ms para no perder el final pedido.
 	args := []string{"-hide_banner", "-loglevel", "error", "-y",
 		"-ss", strconv.FormatFloat(offset, 'f', 3, 64), "-i", wholePath,
-		"-t", strconv.FormatFloat(duration.Seconds(), 'f', 3, 64),
+		"-t", strconv.FormatFloat((duration + 500*time.Millisecond).Seconds(), 'f', 3, 64),
 		"-c", "copy", "-movflags", "+faststart", tmpPath}
 	out, err = exec.CommandContext(ctx, ffmpegBin, args...).CombinedOutput()
 	if err != nil {
