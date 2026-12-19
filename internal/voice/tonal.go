@@ -115,9 +115,18 @@ func syllableNuclei(samples []int16) int {
 		}
 		smooth[i] = (rms[lo] + rms[i] + rms[hi]) / float64(hi-lo+1)
 	}
+	// Umbral relativo al pico del propio enunciado: la voz lejana (todo el
+	// enunciado bajo) conserva sus núcleos; un umbral absoluto la descartaría.
+	peakMax := 0.0
+	for _, v := range smooth {
+		if v > peakMax {
+			peakMax = v
+		}
+	}
+	threshold := math.Max(0.0015, 0.15*peakMax)
 	peaks, last := 0, -100
 	for i := 1; i+1 < len(smooth); i++ {
-		if smooth[i] > 0.004 && smooth[i] >= smooth[i-1] && smooth[i] >= smooth[i+1] && i-last > 4 {
+		if smooth[i] > threshold && smooth[i] >= smooth[i-1] && smooth[i] >= smooth[i+1] && i-last > 4 {
 			peaks++
 			last = i
 		}

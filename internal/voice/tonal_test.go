@@ -71,4 +71,11 @@ func TestSyllableNucleiGate(t *testing.T) {
 	if n := syllableNuclei(speech); n < 3 {
 		t.Fatalf("voz: %d núcleos, quiero >=3", n)
 	}
+	quiet := append([]int16(nil), speech...)
+	for i := range quiet {
+		quiet[i] = int16(float64(quiet[i]) * 0.12)
+	}
+	if n := syllableNuclei(quiet); n < 3 {
+		t.Fatalf("voz baja: %d núcleos, quiero >=3", n)
+	}
 }

@@ -53,9 +53,8 @@ func iconPath() string {
 		return "camera"
 	}
 	path := filepath.Join(cache, "ressy-clips", "icon.png")
-	if _, err := os.Stat(path); err == nil {
-		return path
-	}
+	// Sin atajo por existencia: se reescribe desde el asset incrustado para
+	// que una caché vieja/corrupta no sobreviva a las actualizaciones.
 	data, err := soundsFS.ReadFile("icon.png")
 	if err != nil {
 		return "camera"
@@ -106,9 +105,7 @@ var clipPathCache = sync.OnceValues(func() (string, error) {
 		return "", err
 	}
 	path := filepath.Join(cache, "ressy-clips", "clip.wav")
-	if _, err := os.Stat(path); err == nil {
-		return path, nil
-	}
+	// Igual que el icono: reescribir siempre desde el asset incrustado.
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
@@ -128,6 +125,12 @@ var clipPathCache = sync.OnceValues(func() (string, error) {
 func Beep(ctx context.Context, ffmpegBin string, kind Kind, volume int) error {
 	if _, ok := beepFile(kind); !ok {
 		return nil
+	}
+	if volume < 0 {
+		volume = 0
+	}
+	if volume > 100 {
+		volume = 100
 	}
 	if pwplay, err := exec.LookPath("pw-play"); err == nil {
 		if path, err := clipPathCache(); err == nil {
