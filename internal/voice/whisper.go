@@ -85,6 +85,15 @@ func (w *WhisperTranscriber) Transcribe(ctx context.Context, samples []int16, sa
 	return w.transcribe(ctx, samples, sampleRate, w.Prompt)
 }
 
+// NeutralPrompt es el contexto sin órdenes: transcribe sin sesgar hacia el
+// vocabulario de clips, para confirmar candidatas (anti-alucinación).
+const NeutralPrompt = "Esto es una conversación en español sobre videojuegos."
+
+// TranscribeNeutral transcribe con el prompt neutro (confirmación).
+func (w *WhisperTranscriber) TranscribeNeutral(ctx context.Context, samples []int16, sampleRate int) (string, error) {
+	return w.transcribe(ctx, samples, sampleRate, NeutralPrompt)
+}
+
 func (w *WhisperTranscriber) transcribe(ctx context.Context, samples []int16, sampleRate int, prompt string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, w.Timeout)
 	defer cancel()

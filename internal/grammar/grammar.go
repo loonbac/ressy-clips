@@ -81,7 +81,7 @@ func hasIntent(tokens []string) bool {
 		// El ASR se come la consonante inicial de «clipe» con el ataque suave
 		// («lipe», «plipe» en pruebas reales): con el nombre presente en el mismo
 		// enunciado, una distancia de edición de 1 basta como intención.
-		if levenshtein(t, "clipe") <= 1 {
+		if levenshtein(t, "clipe") <= 1 || strings.HasSuffix(t, "ipe") || strings.HasSuffix(t, "ipea") {
 			return true
 		}
 	}
