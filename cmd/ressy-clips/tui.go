@@ -38,6 +38,9 @@ func daemonArgs(cfg config.Config, cfgPath string) []string {
 	if cfg.NoFeedback {
 		args = append(args, "-no-feedback")
 	}
+	if cfg.NoDamage {
+		args = append(args, "-no-damage")
+	}
 	return args
 }
 
@@ -173,6 +176,7 @@ const (
 	fieldDefaultClip
 	fieldVoice
 	fieldFeedback
+	fieldNoDamage
 	fieldCount
 )
 
@@ -212,6 +216,8 @@ func (m *tuiModel) fieldValue(i int) string {
 		return toggle(!m.cfg.NoVoice)
 	case fieldFeedback:
 		return toggle(!m.cfg.NoFeedback)
+	case fieldNoDamage:
+		return toggle(m.cfg.NoDamage)
 	}
 	return ""
 }
@@ -224,6 +230,7 @@ func fieldLabel(i int) string {
 		"Clip por defecto",
 		"Voz activada",
 		"Avisos y sonido",
+		"Captura continua (sin daño)",
 	}[i]
 }
 
@@ -246,6 +253,8 @@ func (m *tuiModel) adjust(delta int) {
 		m.cfg.NoVoice = !m.cfg.NoVoice
 	case fieldFeedback:
 		m.cfg.NoFeedback = !m.cfg.NoFeedback
+	case fieldNoDamage:
+		m.cfg.NoDamage = !m.cfg.NoDamage
 	}
 }
 

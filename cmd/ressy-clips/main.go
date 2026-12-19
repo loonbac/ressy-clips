@@ -78,6 +78,7 @@ func main() {
 	noFeedback := flag.Bool("no-feedback", cfg.NoFeedback, "sin notificación ni tono al detectar/guardar clips")
 	soundVolume := flag.Int("sound-volume", cfg.SoundVolume, "volumen del sonido de clip (0-100)")
 	noCapture := flag.Bool("no-capture", false, "no grabar pantalla (solo voz; para pruebas)")
+	noDamage := flag.Bool("no-damage", cfg.NoDamage, "captura continua sin filtrar por daño (más suave con contenido de bajo fps, más CPU)")
 	smokeClip := flag.Int("smoke-clip-seconds", 0, "si >0: extrae un clip de esa duración al cubrirla y sale (prueba de captura)")
 	flag.Parse()
 
@@ -124,7 +125,7 @@ func main() {
 	}
 	if !*noCapture {
 		mgr = capture.NewManager(capture.Config{
-			RecorderBin: *recorderBin, FFmpegBin: *ffmpegBin, FFProbeBin: *ffprobeBin,
+			RecorderBin: *recorderBin, NoDamage: *noDamage, FFmpegBin: *ffmpegBin, FFProbeBin: *ffprobeBin,
 			Output: *output, MonitorSource: *monitor, MicSource: *mic,
 			Framerate: *framerate, BitrateBps: *bitrateMbps * 1_000_000,
 			SegmentSeconds: *segmentSecs, Retention: time.Duration(*retentionMin) * time.Minute,
