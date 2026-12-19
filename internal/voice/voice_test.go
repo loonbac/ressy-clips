@@ -330,3 +330,34 @@ func TestWriteWAVHeader(t *testing.T) {
 		t.Fatalf("WAV mal formado: %d bytes", len(wav))
 	}
 }
+
+type countingTranscriber struct{ calls int }
+
+func (c *countingTranscriber) Transcribe(ctx context.Context, s []int16, sr int) (string, error) {
+	c.calls++
+	return "Resi, clipea esto", nil
+}
+
+func TestRunSkipsASRForLongUtteranceWithoutWake(t *testing.T) {
+	rng := rand.New(rand.NewSource(5))
+	n := 0
+	longSpeech := func() []int16 {
+		n++
+		return speechLikeFrame(rng, n%9 < 6)
+	}
+	ct := &countingTranscriber{}
+	frames := make(chan []int16, 1000)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go Run(ctx, frames, ct, func(end time.Time, text string) {})
+	for i := 0; i < 260; i++ { // ~5,2 s de pseudo-voz sin wake real
+		frames <- longSpeech()
+	}
+	for i := 0; i < 60; i++ {
+		frames <- constFrame(0)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if ct.calls != 0 {
+		t.Fatalf("el ASR se invocó %d veces para un enunciado largo sin wake", ct.calls)
+	}
+}

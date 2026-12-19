@@ -108,6 +108,13 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 				// antes de la orden en el mismo segmento).
 				wakeStart := time.Now()
 				wakeOff, wake := wakeOffset(samples)
+				if !wake && len(samples) > 4*DefaultSampleRate {
+					// Enunciado largo sin la palabra (TV/ambient continuo): una
+					// orden hablada dura ~1-2,5 s; transcribir esto cada vez
+					// compite con la captura justo al clipear.
+					log.Printf("descartado: enunciado largo sin wake (%.1fs)", float64(len(samples))/float64(DefaultSampleRate))
+					return
+				}
 				wakeScanMs := time.Since(wakeStart).Milliseconds()
 				if wake {
 					log.Printf("wake confirmado (offset %d ms, escaneo %d ms)", wakeOff*1000/DefaultSampleRate, wakeScanMs)
