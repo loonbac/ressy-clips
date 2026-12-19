@@ -24,9 +24,10 @@ var (
 
 // SegmentRef es lo mínimo que el extractor necesita de cada segmento.
 type SegmentRef struct {
-	Path     string
-	Start    time.Time
-	Duration time.Duration
+	Path      string
+	AudioPath string
+	Start     time.Time
+	Duration  time.Duration
 }
 
 // End devuelve el fin del segmento.
@@ -73,19 +74,38 @@ func Extract(ctx context.Context, ffmpegBin string, segments []SegmentRef, end t
 		return fmt.Errorf("%w: lo retenido termina en %s, la ventana en %s", ErrWindowNotCovered, chosen[len(chosen)-1].End().Format("15:04:05"), end.Format("15:04:05"))
 	}
 
+	// Cobertura de audio: si algún segmento elegido tiene audio, todos deben
+	// tenerlo; un hueco de audio no se rellena en silencio.
+	hasAudio := 0
+	for _, s := range chosen {
+		if s.AudioPath != "" {
+			hasAudio++
+		}
+	}
+	if hasAudio > 0 && hasAudio < len(chosen) {
+		for _, s := range chosen {
+			if s.AudioPath == "" {
+				return fmt.Errorf("%w: falta audio en el segmento %s", ErrWindowNotCovered, s.Path)
+			}
+		}
+	}
+
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return fmt.Errorf("crear carpeta de clips: %w", err)
 	}
-	listFile, err := os.CreateTemp(filepath.Dir(outPath), ".concat-*.txt")
+	listFile, err := createConcatList(filepath.Dir(outPath), chosen, false)
 	if err != nil {
-		return fmt.Errorf("crear lista concat: %w", err)
+		return err
 	}
-	defer os.Remove(listFile.Name())
-	for _, s := range chosen {
-		esc := strings.ReplaceAll(s.Path, "'", `'\''`)
-		fmt.Fprintf(listFile, "file '%s'\n", esc)
+	defer os.Remove(listFile)
+	var audioListFile string
+	if hasAudio > 0 {
+		audioListFile, err = createConcatList(filepath.Dir(outPath), chosen, true)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(audioListFile)
 	}
-	listFile.Close()
 
 	// El mp4 se escribe primero en un temporal local: el muxer busca atrás al
 	// cerrar (faststart) y eso falla con «Illegal seek» si el destino es un
@@ -107,8 +127,15 @@ func Extract(ctx context.Context, ffmpegBin string, segments []SegmentRef, end t
 	// video=0,000 audio=0,020) y la ventana queda entera contenida, redondeada
 	// a límites de segmento (<=1 segmento extra por lado; 2 s por defecto).
 	args := []string{"-hide_banner", "-loglevel", "error", "-y",
-		"-f", "concat", "-safe", "0", "-i", listFile.Name(),
-		"-c", "copy", "-movflags", "+faststart", tmpPath}
+		"-f", "concat", "-safe", "0", "-i", listFile}
+	if audioListFile != "" {
+		args = append(args, "-f", "concat", "-safe", "0", "-i", audioListFile,
+			"-map", "0:v", "-map", "1:a", "-c", "copy",
+			"-movflags", "+faststart", tmpPath)
+	} else {
+		args = append(args, "-map", "0:v", "-c", "copy",
+			"-movflags", "+faststart", tmpPath)
+	}
 	out, err := exec.CommandContext(ctx, ffmpegBin, args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("ffmpeg remux: %w: %s", err, strings.TrimSpace(string(out)))
@@ -118,6 +145,26 @@ func Extract(ctx context.Context, ffmpegBin string, segments []SegmentRef, end t
 		return err
 	}
 	return nil
+}
+
+func createConcatList(dir string, chosen []SegmentRef, audio bool) (string, error) {
+	listFile, err := os.CreateTemp(dir, ".concat-*.txt")
+	if err != nil {
+		return "", fmt.Errorf("crear lista concat: %w", err)
+	}
+	for _, s := range chosen {
+		path := s.Path
+		if audio {
+			path = s.AudioPath
+		}
+		esc := strings.ReplaceAll(path, "'", `'\''`)
+		fmt.Fprintf(listFile, "file '%s'\n", esc)
+	}
+	if err := listFile.Close(); err != nil {
+		os.Remove(listFile.Name())
+		return "", fmt.Errorf("cerrar lista concat: %w", err)
+	}
+	return listFile.Name(), nil
 }
 
 func copyFile(src, dst string) error {

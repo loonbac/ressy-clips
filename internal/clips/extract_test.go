@@ -47,6 +47,13 @@ func makeSegments(t *testing.T, dir string) []SegmentRef {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generar segmentos: %v: %s", err, out)
 	}
+	audioCmd := exec.Command(ffmpegPath(t), "-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+		"-c:a", "aac", "-b:a", "128k", "-f", "segment", "-segment_time", "2", "-reset_timestamps", "1",
+		filepath.Join(dir, "seg-audio-%05d.mka"))
+	if out, err := audioCmd.CombinedOutput(); err != nil {
+		t.Fatalf("generar segmentos de audio: %v: %s", err, out)
+	}
 	ffprobe, err := exec.LookPath("ffprobe")
 	if err != nil {
 		t.Skip("ffprobe no disponible")
@@ -55,8 +62,6 @@ func makeSegments(t *testing.T, dir string) []SegmentRef {
 	start := time.Now().Add(-time.Minute)
 	var segs []SegmentRef
 	for i := 0; i < 3; i++ {
-		p := filepath.Join(dir, strconv.Itoa(i))
-		_ = p
 		path := filepath.Join(dir, "seg-0000"+strconv.Itoa(i)+".mkv")
 		found := false
 		for _, e := range entries {
@@ -68,7 +73,11 @@ func makeSegments(t *testing.T, dir string) []SegmentRef {
 			continue
 		}
 		d := time.Duration(probeSeconds(t, ffprobe, path) * float64(time.Second))
-		segs = append(segs, SegmentRef{Path: path, Start: start, Duration: d})
+		audioPath := filepath.Join(dir, "seg-audio-0000"+strconv.Itoa(i)+".mka")
+		if _, err := os.Stat(audioPath); err != nil {
+			audioPath = ""
+		}
+		segs = append(segs, SegmentRef{Path: path, AudioPath: audioPath, Start: start, Duration: d})
 		start = start.Add(d)
 	}
 	if len(segs) == 0 {
@@ -127,6 +136,25 @@ func TestExtractBeforeRetentionLeavesNoFile(t *testing.T) {
 // keyframe (p. ej. 3,514 s) mientras el audio se rebaseaba a 0: el clip se
 // abría congelado y con audio/video desincronizados. Las pistas deben
 // empezar alineadas.
+func TestExtractAudioGapLeavesNoFile(t *testing.T) {
+	ff := ffmpegPath(t)
+	tmp := t.TempDir()
+	segs := makeSegments(t, tmp)
+	if len(segs) < 3 {
+		t.Fatalf("quiero 3 segmentos, hay %d", len(segs))
+	}
+	segs[1].AudioPath = ""
+	out := filepath.Join(tmp, "clip.mp4")
+	end := segs[len(segs)-1].End()
+	err := Extract(context.Background(), ff, segs, end, 3*time.Second, out)
+	if !errors.Is(err, ErrWindowNotCovered) {
+		t.Fatalf("err = %v, quiero ErrWindowNotCovered", err)
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Fatalf("no debía quedar archivo; stat err = %v", statErr)
+	}
+}
+
 func TestExtractAlignsStreamStarts(t *testing.T) {
 	ff := ffmpegPath(t)
 	tmp := t.TempDir()

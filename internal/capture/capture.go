@@ -41,10 +41,11 @@ type Config struct {
 
 // Segment es un archivo de segmento cerrado con su inicio en la línea de tiempo.
 type Segment struct {
-	Path     string
-	Index    int
-	Start    time.Time
-	Duration time.Duration
+	Path      string
+	AudioPath string
+	Index     int
+	Start     time.Time
+	Duration  time.Duration
 }
 
 // End devuelve el instante en que termina el segmento.
@@ -52,9 +53,10 @@ func (s Segment) End() time.Time { return s.Start.Add(s.Duration) }
 
 // segmentFile es un archivo de segmento antes de situarlo en la línea de tiempo.
 type segmentFile struct {
-	Path     string
-	Index    int
-	Duration time.Duration
+	Path      string
+	AudioPath string
+	Index     int
+	Duration  time.Duration
 }
 
 // BuildTimeline sitúa archivos en orden por su duración acumulada desde start.
@@ -73,7 +75,7 @@ func BuildTimeline(start time.Time, files []segmentFile, history map[int]time.Du
 		at = at.Add(history[idx]) // 0 si no se conoce: no desplaza
 	}
 	for _, f := range sorted {
-		out = append(out, Segment{Path: f.Path, Index: f.Index, Start: at, Duration: f.Duration})
+		out = append(out, Segment{Path: f.Path, AudioPath: f.AudioPath, Index: f.Index, Start: at, Duration: f.Duration})
 		at = at.Add(f.Duration)
 	}
 	return out
@@ -86,11 +88,13 @@ type Manager struct {
 	start   time.Time
 	wf      *exec.Cmd
 	ffm     *exec.Cmd
+	ffAudio *exec.Cmd
 	stopped bool
 
-	wfDone    chan struct{}
-	ffDone    chan struct{}
-	failedErr error
+	wfDone      chan struct{}
+	ffDone      chan struct{}
+	ffAudioDone chan struct{}
+	failedErr   error
 
 	mu        sync.Mutex
 	durations map[string]time.Duration
@@ -120,20 +124,29 @@ func (m *Manager) recorderArgs() []string {
 	return args
 }
 
-func (m *Manager) ffmpegArgs(pattern string) []string {
+func (m *Manager) videoArgs(pattern string) []string {
 	return []string{"-hide_banner", "-loglevel", "warning",
 		"-i", "pipe:0",
-		"-f", "pulse", "-i", m.cfg.MonitorSource,
-		"-f", "pulse", "-i", m.cfg.MicSource,
-		"-filter_complex", "[1:a][2:a]amix=inputs=2:weights=1 1:normalize=0[aout]",
-		"-map", "0:v", "-map", "[aout]",
-		"-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+		"-map", "0:v", "-c:v", "copy",
 		"-f", "segment", "-segment_time", strconv.Itoa(m.cfg.SegmentSeconds),
 		"-reset_timestamps", "1", pattern}
 }
 
-// Start crea el directorio de la corrida y levanta ffmpeg (segmentador) y el
-// grabador de pantalla alimentándolo por una pipe.
+func (m *Manager) audioArgs(pattern string) []string {
+	return []string{"-hide_banner", "-loglevel", "warning",
+		"-f", "pulse", "-i", m.cfg.MonitorSource,
+		"-f", "pulse", "-i", m.cfg.MicSource,
+		"-filter_complex", "[0:a][1:a]amix=inputs=2:weights=1 1:normalize=0[aout]",
+		"-map", "[aout]",
+		"-c:a", "aac", "-b:a", "128k",
+		"-f", "segment", "-segment_time", strconv.Itoa(m.cfg.SegmentSeconds),
+		"-reset_timestamps", "1", pattern}
+}
+
+// Start crea el directorio de la corrida y levanta dos ffmpeg (video y audio)
+// y el grabador de pantalla alimentando al de video por una pipe. El
+// segmentador de audio va en su propio proceso para que su grafo pulse/amix no
+// bloquee la lectura de la pipe de video (eso duplicaba frames al grabar).
 func (m *Manager) Start(ctx context.Context) error {
 	if err := os.MkdirAll(m.cfg.SegmentsDir, 0o755); err != nil {
 		return fmt.Errorf("crear directorio de segmentos: %w", err)
@@ -143,7 +156,8 @@ func (m *Manager) Start(ctx context.Context) error {
 	if err := os.MkdirAll(m.runDir, 0o755); err != nil {
 		return fmt.Errorf("crear directorio de corrida: %w", err)
 	}
-	pattern := filepath.Join(m.runDir, "seg-%05d.mkv")
+	videoPattern := filepath.Join(m.runDir, "seg-%05d.mkv")
+	audioPattern := filepath.Join(m.runDir, "seg-audio-%05d.mka")
 
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -159,23 +173,36 @@ func (m *Manager) Start(ctx context.Context) error {
 	}
 	defer logFile.Close()
 
-	m.ffm = exec.CommandContext(ctx, m.cfg.FFmpegBin, m.ffmpegArgs(pattern)...)
+	m.ffm = exec.CommandContext(ctx, m.cfg.FFmpegBin, m.videoArgs(videoPattern)...)
 	m.ffm.Stdin = r
 	m.ffm.Stderr = logFile
 	if err := m.ffm.Start(); err != nil {
 		r.Close()
 		w.Close()
-		return fmt.Errorf("arrancar ffmpeg segmentador: %w", err)
+		return fmt.Errorf("arrancar ffmpeg segmentador de video: %w", err)
 	}
 	r.Close()
 	m.ffDone = make(chan struct{})
-	go m.watch("ffmpeg segmentador", m.ffm, m.ffDone)
+	go m.watch("ffmpeg segmentador de video", m.ffm, m.ffDone)
+
+	m.ffAudio = exec.CommandContext(ctx, m.cfg.FFmpegBin, m.audioArgs(audioPattern)...)
+	m.ffAudio.Stderr = logFile
+	if err := m.ffAudio.Start(); err != nil {
+		w.Close()
+		m.ffm.Process.Kill()
+		<-m.ffDone
+		return fmt.Errorf("arrancar ffmpeg segmentador de audio: %w", err)
+	}
+	m.ffAudioDone = make(chan struct{})
+	go m.watch("ffmpeg segmentador de audio", m.ffAudio, m.ffAudioDone)
 
 	m.wf = exec.CommandContext(ctx, m.cfg.RecorderBin, m.recorderArgs()...)
 	m.wf.Stdout = w
 	m.wf.Stderr = logFile
 	if err := m.wf.Start(); err != nil {
 		w.Close()
+		m.ffAudio.Process.Kill()
+		<-m.ffAudioDone
 		m.ffm.Process.Kill()
 		<-m.ffDone
 		return fmt.Errorf("arrancar grabador de pantalla (%s): %w", m.cfg.RecorderBin, err)
@@ -209,7 +236,7 @@ func (m *Manager) noteExit(name string, err error) {
 // RunDir devuelve el directorio de la corrida en curso.
 func (m *Manager) RunDir() string { return m.runDir }
 
-// Stop interrumpe grabador y segmentador y espera a que cierren los archivos.
+// Stop interrumpe grabador y segmentadores y espera a que cierren los archivos.
 func (m *Manager) Stop() {
 	m.mu.Lock()
 	m.stopped = true
@@ -223,12 +250,18 @@ func (m *Manager) Stop() {
 			<-m.wfDone
 		}
 	}
-	if m.ffm != nil && m.ffm.Process != nil && m.ffDone != nil {
+	for _, proc := range []struct {
+		cmd  *exec.Cmd
+		done chan struct{}
+	}{{m.ffm, m.ffDone}, {m.ffAudio, m.ffAudioDone}} {
+		if proc.cmd == nil || proc.cmd.Process == nil || proc.done == nil {
+			continue
+		}
 		select {
-		case <-m.ffDone:
+		case <-proc.done:
 		case <-time.After(5 * time.Second):
-			m.ffm.Process.Kill()
-			<-m.ffDone
+			proc.cmd.Process.Kill()
+			<-proc.done
 		}
 	}
 	if m.runDir != "" {
@@ -244,7 +277,7 @@ func removeEmptySegments(dir string) {
 		return
 	}
 	for _, e := range entries {
-		if _, ok := parseIndex(e.Name()); !ok {
+		if _, _, ok := parseSegmentEntry(e.Name()); !ok {
 			continue
 		}
 		info, err := e.Info()
@@ -252,6 +285,21 @@ func removeEmptySegments(dir string) {
 			os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
+}
+
+// parseSegmentEntry reconoce los segmentos de video (seg-NNNNN.mkv) y de
+// audio (seg-audio-NNNNN.mka) y devuelve (audio, índice, ok).
+func parseSegmentEntry(name string) (audio bool, idx int, ok bool) {
+	if strings.HasPrefix(name, "seg-audio-") && strings.HasSuffix(name, ".mka") {
+		mid := strings.TrimSuffix(strings.TrimPrefix(name, "seg-audio-"), ".mka")
+		n, err := strconv.Atoi(mid)
+		if err != nil {
+			return false, 0, false
+		}
+		return true, n, true
+	}
+	n, ok := parseIndex(name)
+	return false, n, ok
 }
 
 func parseIndex(name string) (int, bool) {
@@ -278,6 +326,11 @@ func (m *Manager) probeDuration(ctx context.Context, path string) (time.Duration
 
 // Segments devuelve los segmentos cerrados ya situados en la línea de tiempo.
 // El segmento que se está escribiendo se excluye: su duración aún no es estable.
+//
+// Emparejamiento por índice desde el segmento 0: ambos ffmpeg arrancan juntos
+// con el mismo -segment_time y -reset_timestamps, así que seg-NNNNN.mkv y
+// seg-audio-NNNNN.mka comparten índice. Una diferencia de uno al final (mientras
+// se graba) solo deja el último AudioPath vacío; el prefijo común queda alineado.
 func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 	m.mu.Lock()
 	failed := m.failedErr
@@ -292,8 +345,12 @@ func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 	var files []segmentFile
 	var maxIdx = -1
 	paths := map[int]string{}
+	audioPaths := map[int]string{}
 	for _, e := range entries {
-		if idx, ok := parseIndex(e.Name()); ok {
+		if audio, idx, ok := parseSegmentEntry(e.Name()); audio {
+			audioPaths[idx] = filepath.Join(m.runDir, e.Name())
+			continue
+		} else if ok {
 			paths[idx] = filepath.Join(m.runDir, e.Name())
 			if idx > maxIdx {
 				maxIdx = idx
@@ -320,7 +377,7 @@ func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 			m.byIndex[idx] = d
 			m.mu.Unlock()
 		}
-		files = append(files, segmentFile{Path: path, Index: idx, Duration: d})
+		files = append(files, segmentFile{Path: path, AudioPath: audioPaths[idx], Index: idx, Duration: d})
 	}
 	m.mu.Lock()
 	history := make(map[int]time.Duration, len(m.byIndex))
@@ -331,7 +388,8 @@ func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 	return BuildTimeline(m.start, files, history), nil
 }
 
-// Prune borra los segmentos anteriores a la retención configurada.
+// Prune borra los segmentos anteriores a la retención configurada, junto con
+// su audio emparejado (seg-audio-NNNNN.mka).
 func (m *Manager) Prune(ctx context.Context) error {
 	segs, err := m.Segments(ctx)
 	if err != nil {
@@ -344,6 +402,13 @@ func (m *Manager) Prune(ctx context.Context) error {
 				// byIndex conserva la duración: sin ella, los segmentos
 				// siguientes se situarían demasiado pronto en la línea de tiempo.
 				log.Printf("segmento podado %s", filepath.Base(s.Path))
+				audioPath := s.AudioPath
+				if audioPath == "" {
+					audioPath = filepath.Join(m.runDir, fmt.Sprintf("seg-audio-%05d.mka", s.Index))
+				}
+				if err := os.Remove(audioPath); err == nil {
+					log.Printf("segmento de audio podado %s", filepath.Base(audioPath))
+				}
 			}
 		}
 	}
