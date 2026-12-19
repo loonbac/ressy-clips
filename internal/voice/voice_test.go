@@ -335,6 +335,74 @@ func TestRunRejectsHallucinationWithZeroVerifiers(t *testing.T) {
 	}
 }
 
+type countingConfirmTranscriber struct {
+	mu            sync.Mutex
+	primary       string
+	neutral       string
+	noPrompt      string
+	neutralCalls  int
+	noPromptCalls int
+}
+
+func (c *countingConfirmTranscriber) Transcribe(ctx context.Context, s []int16, sr int) (string, error) {
+	return c.primary, nil
+}
+func (c *countingConfirmTranscriber) TranscribeNeutral(ctx context.Context, s []int16, sr int) (string, error) {
+	c.mu.Lock()
+	c.neutralCalls++
+	c.mu.Unlock()
+	if c.neutral != "" {
+		return c.neutral, nil
+	}
+	return "(música)", nil
+}
+func (c *countingConfirmTranscriber) TranscribeNoPrompt(ctx context.Context, s []int16, sr int) (string, error) {
+	c.mu.Lock()
+	c.noPromptCalls++
+	c.mu.Unlock()
+	if c.noPrompt != "" {
+		return c.noPrompt, nil
+	}
+	return "(ruido)", nil
+}
+
+func TestRunSkipsVerifiersWhenFastPathAccepts(t *testing.T) {
+	// Ruta rápida: dist<28, offset pequeño y orden estricta => acepta sin
+	// correr ningún verificador (evita la latencia de los dos subprocesos).
+	ct := &countingConfirmTranscriber{primary: "Resy, saca un clip."}
+	called, text := runOneUtterance(t, ct, speechLikeFrames(t))
+	if !called || text != "Resy, saca un clip." {
+		t.Fatalf("la ruta rápida debía aceptar: called=%v text=%q", called, text)
+	}
+	ct.mu.Lock()
+	n, np := ct.neutralCalls, ct.noPromptCalls
+	ct.mu.Unlock()
+	if n != 0 || np != 0 {
+		t.Fatalf("la ruta rápida no debe invocar verificadores: neutral=%d noPrompt=%d", n, np)
+	}
+}
+
+func TestRunInvokesVerifiersWhenFastPathFailsAndAuditAccepts(t *testing.T) {
+	// Sin ruta rápida (la orden no es estricta: falta nombre de wake y no es
+	// "saca") se invocan ambos verificadores; la auditoría acepta si ambos
+	// parsean con la misma duración que el primario.
+	ct := &countingConfirmTranscriber{
+		primary:  "Reci, clipe a esto",
+		neutral:  "Resi, clipe a esto",
+		noPrompt: "Reci, clipe a esto",
+	}
+	called, text := runOneUtterance(t, ct, speechLikeFrames(t))
+	if !called || text != "Reci, clipe a esto" {
+		t.Fatalf("la auditoría debía aceptar: called=%v text=%q", called, text)
+	}
+	ct.mu.Lock()
+	n, np := ct.neutralCalls, ct.noPromptCalls
+	ct.mu.Unlock()
+	if n != 1 || np != 1 {
+		t.Fatalf("la ruta de auditoría debe invocar ambos verificadores: neutral=%d noPrompt=%d", n, np)
+	}
+}
+
 func TestWhisperTranscriberDisabledWithoutModel(t *testing.T) {
 	if _, err := NewWhisperTranscriber("whisper-cli", "", "es", time.Second); err == nil {
 		t.Fatal("sin modelo debe fallar al construir")
