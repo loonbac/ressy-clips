@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"image/png"
+	"strings"
 	"testing"
 )
 
@@ -56,7 +57,10 @@ func TestEmbeddedIconIsTransparentPNG512(t *testing.T) {
 }
 
 func TestPlayArgsToDefaultSink(t *testing.T) {
-	args := playArgs()
+	args := playArgs(80)
+	if !strings.Contains(strings.Join(args, " "), "volume=0.80") {
+		t.Fatalf("sin filtro de volumen: %v", args)
+	}
 	if args[len(args)-2] != "pulse" || args[len(args)-1] != "default" {
 		t.Fatalf("no suena por el sink por defecto: %v", args)
 	}

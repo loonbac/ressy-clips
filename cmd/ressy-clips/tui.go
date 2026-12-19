@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/loonbac/ressy-clips/internal/config"
+	"github.com/loonbac/ressy-clips/internal/feedback"
 )
 
 // daemonArgs traduce la configuración a los flags del proceso daemon hijo.
@@ -28,7 +30,8 @@ func daemonArgs(cfg config.Config, cfgPath string) []string {
 		"-segment-seconds", strconv.Itoa(cfg.SegmentSeconds),
 		"-framerate", strconv.Itoa(cfg.Framerate), "-bitrate-mbps", strconv.Itoa(cfg.BitrateMbps),
 		"-max-clip-seconds", strconv.Itoa(cfg.MaxClipSeconds), "-default-clip-seconds", strconv.Itoa(cfg.DefaultClipSeconds),
-		"-whisper-bin", cfg.WhisperBin, "-whisper-model", cfg.WhisperModel}
+		"-whisper-bin", cfg.WhisperBin, "-whisper-model", cfg.WhisperModel,
+		"-sound-volume", strconv.Itoa(cfg.SoundVolume)}
 	if cfg.NoVoice {
 		args = append(args, "-no-voice")
 	}
@@ -39,6 +42,11 @@ func daemonArgs(cfg config.Config, cfgPath string) []string {
 }
 
 type tickMsg struct{}
+
+type previewDoneMsg struct {
+	volume int
+	err    error
+}
 
 type logMsg struct {
 	text string
@@ -160,6 +168,7 @@ func (m *tuiModel) restartChild() {
 
 const (
 	fieldClipsDir = iota
+	fieldVolume
 	fieldRetention
 	fieldDefaultClip
 	fieldVoice
@@ -193,6 +202,8 @@ func (m *tuiModel) fieldValue(i int) string {
 	switch i {
 	case fieldClipsDir:
 		return m.cfg.ClipsDir
+	case fieldVolume:
+		return fmt.Sprintf("%d%%", m.cfg.SoundVolume)
 	case fieldRetention:
 		return fmt.Sprintf("%d min", m.cfg.RetentionMinutes)
 	case fieldDefaultClip:
@@ -208,6 +219,7 @@ func (m *tuiModel) fieldValue(i int) string {
 func fieldLabel(i int) string {
 	return []string{
 		"Ubicación de los clips (Enter para explorar)",
+		"Volumen del sonido (Espacio para oír)",
 		"Retención de captura",
 		"Clip por defecto",
 		"Voz activada",
@@ -217,6 +229,8 @@ func fieldLabel(i int) string {
 
 func (m *tuiModel) adjust(delta int) {
 	switch m.idx {
+	case fieldVolume:
+		m.cfg.SoundVolume = clamp(m.cfg.SoundVolume+delta*5, 0, 100)
 	case fieldRetention:
 		m.cfg.RetentionMinutes = clamp(m.cfg.RetentionMinutes+delta, 1, 120)
 	case fieldDefaultClip:
@@ -243,6 +257,12 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		m.frame++
 		return m, tickCmd()
+	case previewDoneMsg:
+		if msg.err != nil {
+			m.status = "error al reproducir el sonido: " + msg.err.Error()
+		} else {
+			m.status = fmt.Sprintf("sonando a %d%%", msg.volume)
+		}
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
@@ -279,7 +299,14 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.adjust(-1)
 		case "right", "l":
 			m.adjust(1)
+		case " ":
+			if m.idx == fieldVolume {
+				return m, m.previewCmd()
+			}
 		case "enter":
+			if m.idx == fieldVolume {
+				return m, m.previewCmd()
+			}
 			if m.idx == fieldClipsDir {
 				m.openBrowser()
 			} else {
@@ -461,6 +488,19 @@ func overlayCenter(base, modal string, w int) string {
 		}
 	}
 	return strings.Join(baseLines, "\n")
+}
+
+// previewCmd reproduce el sonido de clip al volumen configurado, para oírlo
+// desde la TUI sin esperar a que salga un clip de verdad.
+func (m *tuiModel) previewCmd() tea.Cmd {
+	volume := m.cfg.SoundVolume
+	ffmpegBin := m.cfg.FFmpegBin
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		err := feedback.Beep(ctx, ffmpegBin, feedback.Success, volume)
+		return previewDoneMsg{volume: volume, err: err}
+	}
 }
 
 func runTUI() int {

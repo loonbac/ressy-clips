@@ -69,8 +69,8 @@ func (m *tuiModel) renderMain() string {
 	header := grokPanel.Render(padRight(left+strings.Repeat(" ", gap)+right, inner) + "\n" + padRight(statusLine, inner))
 
 	// Footer (ancho completo): estado + atajos/contexto.
-	keys := grokDim.Render("↑↓ navegar · ←→ ajustar · Enter editar · s aplicar · q salir")
 	ctx := grokDim.Render("ressy-clips · 1080p60")
+	keys := grokDim.Render(truncate("↑↓ navegar · ←→ ajustar · Espacio oír volumen · s aplicar · q salir", max(10, inner-lipgloss.Width(ctx)-2)))
 	gap = inner - lipgloss.Width(keys) - lipgloss.Width(ctx)
 	if gap < 2 {
 		gap = 2

@@ -92,8 +92,8 @@ func soundData(kind Kind) ([]byte, error) {
 	return data, nil
 }
 
-func playArgs() []string {
-	return []string{"-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-f", "pulse", "default"}
+func playArgs(volume int) []string {
+	return []string{"-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-af", fmt.Sprintf("volume=%.2f", float64(volume)/100), "-f", "pulse", "default"}
 }
 
 var clipPathCache = sync.OnceValues(func() (string, error) {
@@ -125,13 +125,13 @@ var clipPathCache = sync.OnceValues(func() (string, error) {
 // Beep reproduce el único WAV del proceso (solo en Success). Prefiere pw-play
 // (PipeWire directo: en el servicio de usuario no depende del servidor Pulse
 // ni de su variable de entorno) y cae a ffmpeg por stdin si no está.
-func Beep(ctx context.Context, ffmpegBin string, kind Kind) error {
+func Beep(ctx context.Context, ffmpegBin string, kind Kind, volume int) error {
 	if _, ok := beepFile(kind); !ok {
 		return nil
 	}
 	if pwplay, err := exec.LookPath("pw-play"); err == nil {
 		if path, err := clipPathCache(); err == nil {
-			if out, err := exec.CommandContext(ctx, pwplay, path).CombinedOutput(); err == nil {
+			if out, err := exec.CommandContext(ctx, pwplay, "--volume", fmt.Sprintf("%.2f", float64(volume)/100), path).CombinedOutput(); err == nil {
 				return nil
 			} else {
 				_ = out // se intenta el respaldo con ffmpeg
@@ -142,7 +142,7 @@ func Beep(ctx context.Context, ffmpegBin string, kind Kind) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, ffmpegBin, playArgs()...)
+	cmd := exec.CommandContext(ctx, ffmpegBin, playArgs(volume)...)
 	cmd.Stdin = bytes.NewReader(data)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -154,9 +154,9 @@ func Beep(ctx context.Context, ffmpegBin string, kind Kind) error {
 // Announce envía notificación y tono a la vez sin bloquear al llamante
 // (pensado para lanzarse en su propia goroutine). Devuelve el primer error
 // para registrarlo; la falta de uno no impide el otro.
-func Announce(ctx context.Context, ffmpegBin string, kind Kind, title, body string) error {
+func Announce(ctx context.Context, ffmpegBin string, kind Kind, title, body string, volume int) error {
 	nerr := Notify(ctx, title, body)
-	berr := Beep(ctx, ffmpegBin, kind)
+	berr := Beep(ctx, ffmpegBin, kind, volume)
 	if nerr != nil {
 		return nerr
 	}

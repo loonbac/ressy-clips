@@ -14,28 +14,29 @@ import (
 
 // Config es el conjunto completo de ajustes del daemon.
 type Config struct {
-	Backend             string `json:"backend"`
-	DRIDevice           string `json:"dri_device"`
-	RecorderBin         string `json:"recorder_bin"`
-	FFmpegBin           string `json:"ffmpeg_bin"`
-	FFProbeBin          string `json:"ffprobe_bin"`
-	NiriBin             string `json:"niri_bin"`
-	Output              string `json:"output"`
-	MonitorSource       string `json:"monitor_source"`
-	MicSource           string `json:"mic_source"`
-	ClipsDir            string `json:"clips_dir"`
-	SegmentsDir         string `json:"segments_dir"`
-	RetentionMinutes    int    `json:"retention_minutes"`
-	SegmentSeconds      int    `json:"segment_seconds"`
-	Framerate           int    `json:"framerate"`
-	BitrateMbps         int    `json:"bitrate_mbps"`
-	MaxClipSeconds      int    `json:"max_clip_seconds"`
-	DefaultClipSeconds  int    `json:"default_clip_seconds"`
-	WhisperBin          string `json:"whisper_bin"`
-	WhisperModel        string `json:"whisper_model"`
-	WhisperLang         string `json:"whisper_lang"`
-	NoVoice             bool   `json:"no_voice"`
-	NoFeedback          bool   `json:"no_feedback"`
+	Backend            string `json:"backend"`
+	DRIDevice          string `json:"dri_device"`
+	RecorderBin        string `json:"recorder_bin"`
+	FFmpegBin          string `json:"ffmpeg_bin"`
+	FFProbeBin         string `json:"ffprobe_bin"`
+	NiriBin            string `json:"niri_bin"`
+	Output             string `json:"output"`
+	MonitorSource      string `json:"monitor_source"`
+	MicSource          string `json:"mic_source"`
+	ClipsDir           string `json:"clips_dir"`
+	SegmentsDir        string `json:"segments_dir"`
+	RetentionMinutes   int    `json:"retention_minutes"`
+	SegmentSeconds     int    `json:"segment_seconds"`
+	Framerate          int    `json:"framerate"`
+	BitrateMbps        int    `json:"bitrate_mbps"`
+	MaxClipSeconds     int    `json:"max_clip_seconds"`
+	DefaultClipSeconds int    `json:"default_clip_seconds"`
+	WhisperBin         string `json:"whisper_bin"`
+	WhisperModel       string `json:"whisper_model"`
+	WhisperLang        string `json:"whisper_lang"`
+	NoVoice            bool   `json:"no_voice"`
+	NoFeedback         bool   `json:"no_feedback"`
+	SoundVolume        int    `json:"sound_volume"` // 0-100, volumen del sonido de clip
 }
 
 func homeDir() string {
@@ -63,6 +64,7 @@ func Defaults() Config {
 		DefaultClipSeconds: 30,
 		WhisperBin:         "whisper-cli",
 		WhisperLang:        "es",
+		SoundVolume:        80,
 		ClipsDir:           filepath.Join(homeDir(), "Videos", "Ressy-Clips"),
 		SegmentsDir:        filepath.Join(os.TempDir(), "ressy-clips", "segments"),
 	}
@@ -146,6 +148,9 @@ func (c Config) Validate() error {
 	}
 	if c.BitrateMbps < 1 {
 		return fmt.Errorf("bitrate_mbps debe ser >= 1")
+	}
+	if c.SoundVolume < 0 || c.SoundVolume > 100 {
+		return fmt.Errorf("sound_volume fuera de rango (0-100): %d", c.SoundVolume)
 	}
 	if c.MaxClipSeconds < 1 || c.DefaultClipSeconds < 1 || c.DefaultClipSeconds > c.MaxClipSeconds {
 		return fmt.Errorf("duraciones de clip no válidas (default %ds, máximo %ds)", c.DefaultClipSeconds, c.MaxClipSeconds)
