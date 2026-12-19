@@ -93,9 +93,12 @@ func TestTUIAdjustVolume(t *testing.T) {
 
 func TestTUIToggleNoDamage(t *testing.T) {
 	m := initialModel(config.Defaults(), "/tmp/c.json", "/bin/ressy-clips")
+	if !m.cfg.NoDamage {
+		t.Fatal("fieldNoDamage debe venir activado por defecto (captura continua)")
+	}
 	m.idx = fieldNoDamage
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
-	if !m.cfg.NoDamage {
-		t.Fatal("fieldNoDamage debía activarse")
+	if m.cfg.NoDamage {
+		t.Fatal("fieldNoDamage debía desactivarse al ajustar")
 	}
 }

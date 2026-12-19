@@ -66,8 +66,10 @@ func Defaults() Config {
 		WhisperBin:         "whisper-cli",
 		WhisperLang:        "es",
 		SoundVolume:        80,
-		ClipsDir:           filepath.Join(homeDir(), "Videos", "Ressy-Clips"),
-		SegmentsDir:        filepath.Join(os.TempDir(), "ressy-clips", "segments"),
+		NoDamage:           true, // continuo por defecto: muestreo uniforme (sin tirones de cadencia)
+
+		ClipsDir:    filepath.Join(homeDir(), "Videos", "Ressy-Clips"),
+		SegmentsDir: filepath.Join(os.TempDir(), "ressy-clips", "segments"),
 	}
 }
 

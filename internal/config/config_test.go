@@ -32,6 +32,9 @@ func TestLoadMissingReturnsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !cfg.NoDamage {
+		t.Fatal("no_damage por defecto debe ser true (captura continua)")
+	}
 	if cfg.SegmentSeconds != 2 {
 		t.Fatalf("segment_seconds por defecto = %d, quiero 2", cfg.SegmentSeconds)
 	}
