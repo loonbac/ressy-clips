@@ -222,6 +222,15 @@ func main() {
 		}
 	}
 	if !*noVoice {
+		// El modelo small de confirmación baja en segundo plano la primera vez;
+		// mientras tanto las confirmaciones usan el modelo principal.
+		go func() {
+			if err := voice.EnsureSmallModel(ctx); err != nil {
+				log.Printf("modelo small de confirmación no disponible (%v): se confirma con el principal", err)
+			}
+		}()
+	}
+	if !*noVoice {
 		tr, err := voice.NewWhisperTranscriber(*whisperBin, *whisperModel, cfg.WhisperLang, 15*time.Second)
 		if err != nil {
 			log.Printf("voz desactivada: %v", err)
