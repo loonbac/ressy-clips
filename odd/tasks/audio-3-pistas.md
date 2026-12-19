@@ -77,3 +77,7 @@
   internal/audio y internal/clips). Integración real con PipeWire en nixos-pc:
   el router crea los buses, enlaza Equibop→ressy_discord y el resto→ressy_escritorio,
   no toca la salida física, detecta actividad de Discord y al parar no deja nodos.
+- L6: Slice boundary: 4 commits en la rama feat/audio-3-pistas — (1) internal/audio
+  (router+buses), (2) internal/capture (pistas segmentadas), (3) internal/clips + cmd
+  (mp4 3 pistas y cableado), (4) documento. El total (~1341 líneas) va en un solo PR:
+  las piezas se necesitan entre sí para que el clip salga con pistas.
