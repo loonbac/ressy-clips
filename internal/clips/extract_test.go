@@ -90,7 +90,7 @@ func TestExtractByRemux(t *testing.T) {
 	ffprobe, _ := exec.LookPath("ffprobe")
 	got := probeSeconds(t, ffprobe, out)
 	if got < 2 || got > 4.5 {
-		t.Fatalf("duración del clip = %.2fs, quiero ~3s", got)
+		t.Fatalf("duración del clip = %.2fs, quiero ~3s redondeado a segmentos (<=4,5s)", got)
 	}
 }
 
