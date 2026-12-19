@@ -3,19 +3,29 @@ package voice
 import (
 	"encoding/binary"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
-// Regresión con grabaciones reales del usuario (testdata/, recortadas de las
-// sesiones de calibración): las frases «esto», «eso», «saca un clip» y
-// «cuarenta segundos» deben despertar el wake tras pasar por el segmentador;
-// el tarareo y la carraspera sintética, no. Este test existe porque en vivo
-// «clipea esto» y «clipea 15 segundos» no disparaban mientras «clipea eso» sí:
-// sin esta red, una regresión de alineación/umbral pasaría en silencio.
+// Regresión con grabaciones reales del usuario: las frases «esto», «eso»,
+// «saca un clip» y «cuarenta segundos» deben despertar el wake tras pasar por
+// el segmentador; el tarareo y la carraspera sintética, no. Los WAV de voz
+// real NO se versionan (dato biométrico en repo público): se leen de
+// $RESSY_WAKE_FIXTURES_DIR cuando existe (desarrollo local); sin la variable,
+// el test se salta.
+
+func fixturesDir(t *testing.T) string {
+	t.Helper()
+	dir := os.Getenv("RESSY_WAKE_FIXTURES_DIR")
+	if dir == "" {
+		t.Skip("fixtures de voz real no versionados (exportar RESSY_WAKE_FIXTURES_DIR)")
+	}
+	return dir
+}
 
 func loadFixture(t *testing.T, name string) []int16 {
 	t.Helper()
-	data, err := os.ReadFile("testdata/" + name)
+	data, err := os.ReadFile(filepath.Join(fixturesDir(t), name))
 	if err != nil {
 		t.Fatal(err)
 	}
