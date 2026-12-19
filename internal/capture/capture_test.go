@@ -128,9 +128,13 @@ func TestPruneKeepsAudioSharedWithRetainedSegment(t *testing.T) {
 		filepath.Join(dir, "seg-00001.mkv"),
 		filepath.Join(dir, "seg-00002.mkv"),
 	}
-	for _, v := range videos {
+	for i, v := range videos {
 		os.WriteFile(v, []byte("v"), 0o644)
 		m.durations[v] = 2 * time.Minute
+		// Ancla por mtime (evidencia de cierre): inicio = mtime - duración.
+		// Mantiene la línea de tiempo esperada [t-10m, t-8m, t-6m, t-4m].
+		closeAt := start.Add(time.Duration(i+1) * 2 * time.Minute)
+		os.Chtimes(v, closeAt, closeAt)
 	}
 	audio0 := filepath.Join(dir, "seg-audio-00000.mka")
 	audio1 := filepath.Join(dir, "seg-audio-00001.mka")
@@ -209,18 +213,21 @@ func TestVideoArgsNoPulse(t *testing.T) {
 	}
 }
 
-func TestAudioArgsPulseAmixAAC(t *testing.T) {
+func TestAudioArgsPulseAmixPCM(t *testing.T) {
 	m := NewManager(Config{SegmentSeconds: 2, MonitorSource: "mon", MicSource: "mic"})
 	args := m.audioArgs("/tmp/seg-audio-%05d.mka")
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"-f pulse -i mon", "-f pulse -i mic",
-		"amix=inputs=2:weights=1 1:normalize=0", "-c:a aac", "-b:a 128k",
+		"amix=inputs=2:weights=1 1:normalize=0", "-c:a pcm_s16le",
 		"-f segment", "-segment_time 2", "-reset_timestamps 1", "seg-audio-%05d.mka",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("args de audio sin %q: %s", want, joined)
 		}
+	}
+	if strings.Contains(joined, "aac") {
+		t.Fatalf("audio no debe usar aac (deriva por priming): %s", joined)
 	}
 	if strings.Contains(joined, "-c:v") || strings.Contains(joined, "pipe:0") {
 		t.Fatalf("args de audio no deben incluir video: %s", joined)

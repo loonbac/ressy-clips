@@ -36,8 +36,8 @@ func probeSeconds(t *testing.T, ffprobe, path string) float64 {
 	return secs
 }
 
-// makeSegments genera 3 segmentos de video de 2 s y segmentos de audio de 1 s
-// (testsrc + tono) y los sitúa en la misma línea de tiempo sintética por
+// makeSegments genera 3 segmentos de video de 2 s y segmentos de audio PCM de
+// 1 s (testsrc + tono) y los sitúa en la misma línea de tiempo sintética por
 // solape de reloj de pared, como en producción.
 func makeSegments(t *testing.T, dir string) []SegmentRef {
 	t.Helper()
@@ -50,8 +50,8 @@ func makeSegments(t *testing.T, dir string) []SegmentRef {
 		t.Fatalf("generar segmentos: %v: %s", err, out)
 	}
 	audioCmd := exec.Command(ffmpegPath(t), "-hide_banner", "-loglevel", "error", "-y",
-		"-f", "lavfi", "-i", "sine=frequency=440:duration=6",
-		"-c:a", "aac", "-b:a", "128k", "-f", "segment", "-segment_time", "1", "-reset_timestamps", "1",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=8",
+		"-c:a", "pcm_s16le", "-f", "segment", "-segment_time", "1", "-reset_timestamps", "1",
 		filepath.Join(dir, "seg-audio-%05d.mka"))
 	if out, err := audioCmd.CombinedOutput(); err != nil {
 		t.Fatalf("generar segmentos de audio: %v: %s", err, out)
@@ -81,11 +81,12 @@ func makeSegments(t *testing.T, dir string) []SegmentRef {
 	if len(segs) == 0 {
 		t.Fatal("sin segmentos de prueba")
 	}
-	// Línea de tiempo de audio sintética: como en producción, el audio arranca
-	// unos ms después que el video (medido ~66 ms) y encadena duraciones reales
-	// de los .mka. Así se ejercita también el itsoffset positivo.
+	// Línea de tiempo de audio sintética: signo de producción, el audio arranca
+	// ANTES que el video (el primer seg de audio pisa la ventana por la cabeza;
+	// antes esto adelantaba el audio porque itsoffset negativo no recortaba).
+	// 8 s de audio cubren sobrado los 6 s de video con el desfase.
 	var audioSegs []audioSpan
-	audioStart := segs[0].Start.Add(40 * time.Millisecond)
+	audioStart := segs[0].Start.Add(-700 * time.Millisecond)
 	for i := 0; i < 20; i++ {
 		ap := filepath.Join(dir, fmt.Sprintf("seg-audio-%05d.mka", i))
 		if _, err := os.Stat(ap); err != nil {
@@ -298,40 +299,80 @@ func TestExtractLegacyEmbeddedAudioPreserved(t *testing.T) {
 
 func TestExtractAlignsStreamStarts(t *testing.T) {
 	ff := ffmpegPath(t)
-	tmp := t.TempDir()
-	segs := makeSegments(t, tmp)
-	end := segs[len(segs)-1].End()
-	out := filepath.Join(tmp, "aligned.mp4")
-	if err := Extract(context.Background(), ff, segs, end, 3*time.Second, out); err != nil {
-		t.Fatalf("Extract: %v", err)
-	}
 	ffprobe, err := exec.LookPath("ffprobe")
 	if err != nil {
 		t.Skip("ffprobe no disponible")
 	}
-	outBytes, err := exec.Command(ffprobe, "-v", "error",
-		"-show_entries", "stream=codec_type,start_time",
-		"-of", "csv=p=0", out).Output()
-	if err != nil {
-		t.Fatalf("ffprobe: %v", err)
-	}
-	starts := map[string]float64{}
-	for _, line := range strings.Split(strings.TrimSpace(string(outBytes)), "\n") {
-		f := strings.Split(line, ",")
-		if len(f) != 2 {
-			continue
+	assertAligned := func(t *testing.T, segs []SegmentRef, name string) {
+		t.Helper()
+		end := segs[len(segs)-1].End()
+		out := filepath.Join(t.TempDir(), name)
+		if err := Extract(context.Background(), ff, segs, end, 3*time.Second, out); err != nil {
+			t.Fatalf("Extract: %v", err)
 		}
-		v, perr := strconv.ParseFloat(f[1], 64)
-		if perr != nil {
-			t.Fatalf("start_time no numérico: %q", line)
+		outBytes, err := exec.Command(ffprobe, "-v", "error",
+			"-show_entries", "stream=codec_type,start_time,duration",
+			"-of", "default=noprint_wrappers=1", out).Output()
+		if err != nil {
+			t.Fatalf("ffprobe: %v", err)
 		}
-		starts[f[0]] = v
+		starts := map[string]float64{}
+		durs := map[string]float64{}
+		var cur string
+		for _, line := range strings.Split(strings.TrimSpace(string(outBytes)), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "codec_type=") {
+				cur = strings.TrimPrefix(line, "codec_type=")
+				continue
+			}
+			if strings.HasPrefix(line, "start_time=") && cur != "" {
+				v, perr := strconv.ParseFloat(strings.TrimPrefix(line, "start_time="), 64)
+				if perr == nil {
+					starts[cur] = v
+				}
+			}
+			if strings.HasPrefix(line, "duration=") && cur != "" {
+				v, perr := strconv.ParseFloat(strings.TrimPrefix(line, "duration="), 64)
+				if perr == nil {
+					durs[cur] = v
+				}
+			}
+		}
+		diff := starts["video"] - starts["audio"]
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > 0.1 {
+			t.Fatalf("pistas desalineadas: video=%.3f audio=%.3f", starts["video"], starts["audio"])
+		}
+		durDiff := durs["video"] - durs["audio"]
+		if durDiff < 0 {
+			durDiff = -durDiff
+		}
+		if durDiff > 0.25 {
+			t.Fatalf("duraciones desalineadas (head inclusion/deriva): video=%.3f audio=%.3f", durs["video"], durs["audio"])
+		}
 	}
-	diff := starts["video"] - starts["audio"]
-	if diff < 0 {
-		diff = -diff
-	}
-	if diff > 0.1 {
-		t.Fatalf("pistas desalineadas: video=%.3f audio=%.3f", starts["video"], starts["audio"])
-	}
+
+	t.Run("audio_antes_de_video_signo_produccion", func(t *testing.T) {
+		// Signo de producción: el primer segmento de audio empieza 0.7 s ANTES
+		// que la ventana de video (head positivo). Antes itsoffset negativo no
+		// recortaba la cabeza y el audio quedaba adelantado ~1.9 s más largo.
+		segs := makeSegments(t, t.TempDir())
+		assertAligned(t, segs, "prod.mp4")
+	})
+
+	t.Run("audio_despues_de_video_adelay", func(t *testing.T) {
+		// Caso opuesto: el audio empieza 40 ms DESPUÉS (head negativo) → adelay.
+		segs := makeSegments(t, t.TempDir())
+		// Reubicar la línea de tiempo de audio +740 ms (de -700 ms a +40 ms)
+		// manteniendo los mismos archivos/solapes relativos.
+		shift := 740 * time.Millisecond
+		for i := range segs {
+			segs[i].AudioStart = segs[i].AudioStart.Add(shift)
+		}
+		// La cobertura sigue válida: el audio se movió apenas 40 ms dentro de la
+		// ventana y los 8 s de audio cubren sobrado los 6 s de video.
+		assertAligned(t, segs, "adelay.mp4")
+	})
 }

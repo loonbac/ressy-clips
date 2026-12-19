@@ -61,6 +61,9 @@ type Segment struct {
 func (s Segment) End() time.Time { return s.Start.Add(s.Duration) }
 
 // segmentFile es un archivo de segmento antes de situarlo en la línea de tiempo.
+// MTime es la hora de cierre del archivo (mtime). Cuando está disponible, el
+// ancla de la línea de tiempo es (MTime - Duration) en vez del reloj de
+// arranque del proceso, que precede al primer frame real.
 type segmentFile struct {
 	Path          string
 	AudioPaths    []string
@@ -69,6 +72,7 @@ type segmentFile struct {
 	AudioExpected bool
 	Index         int
 	Duration      time.Duration
+	MTime         time.Time
 }
 
 // audioSegInfo es un segmento de audio ya situado en la línea de tiempo.
@@ -83,9 +87,12 @@ type audioSegInfo struct {
 // instante y el primero/último paquete puede quedar unos ms dentro o fuera.
 const audioCoverTolerance = 300 * time.Millisecond
 
-// BuildTimeline sitúa archivos en orden por su duración acumulada desde start.
-// history aporta la duración de segmentos ya podados (por índice) para que la
-// salida de los primeros archivos no desplace la línea de tiempo.
+// BuildTimeline sitúa archivos en orden por su duración acumulada desde el
+// ancla del primer segmento. Si el primer archivo trae MTime (evidencia de
+// cierre), el ancla es (MTime - Duration); así la línea de tiempo se ancla al
+// contenido real y no al arranque del proceso grabador (que precede al primer
+// frame). Si no hay MTime, se cae a start ajustado por history (segmentos ya
+// podados) como respaldo.
 func BuildTimeline(start time.Time, files []segmentFile, history map[int]time.Duration) []Segment {
 	sorted := make([]segmentFile, len(files))
 	copy(sorted, files)
@@ -97,6 +104,11 @@ func BuildTimeline(start time.Time, files []segmentFile, history map[int]time.Du
 	at := start
 	for idx := 0; idx < sorted[0].Index; idx++ {
 		at = at.Add(history[idx]) // 0 si no se conoce: no desplaza
+	}
+	// Ancla por evidencia de cierre del primer segmento disponible: evita el
+	// sesgo de mgr.start (antes del primer frame real). Respaldo: start+history.
+	if !sorted[0].MTime.IsZero() && sorted[0].Duration > 0 {
+		at = sorted[0].MTime.Add(-sorted[0].Duration)
 	}
 	for _, f := range sorted {
 		out = append(out, Segment{Path: f.Path, AudioPaths: f.AudioPaths, AudioStart: f.AudioStart, AudioCovered: f.AudioCovered, AudioExpected: f.AudioExpected, Index: f.Index, Start: at, Duration: f.Duration})
@@ -157,12 +169,15 @@ func (m *Manager) videoArgs(pattern string) []string {
 }
 
 func (m *Manager) audioArgs(pattern string) []string {
+	// PCM (no AAC): AAC agrega priming ~21 ms por segmento y concat/trim lo
+	// acumula (deriva A/V). PCM da duraciones por cantidad de muestras, exactas
+	// para el anclaje y el atrim del extractor.
 	return []string{"-hide_banner", "-loglevel", "warning",
 		"-f", "pulse", "-i", m.cfg.MonitorSource,
 		"-f", "pulse", "-i", m.cfg.MicSource,
 		"-filter_complex", "[0:a][1:a]amix=inputs=2:weights=1 1:normalize=0[aout]",
 		"-map", "[aout]",
-		"-c:a", "aac", "-b:a", "128k",
+		"-c:a", "pcm_s16le",
 		"-f", "segment", "-segment_time", strconv.Itoa(m.cfg.SegmentSeconds),
 		"-reset_timestamps", "1", pattern}
 }
@@ -436,7 +451,11 @@ func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 			m.byIndex[idx] = d
 			m.mu.Unlock()
 		}
-		files = append(files, segmentFile{Path: path, AudioExpected: true, Index: idx, Duration: d})
+		var mtime time.Time
+		if info, statErr := os.Stat(path); statErr == nil {
+			mtime = info.ModTime()
+		}
+		files = append(files, segmentFile{Path: path, AudioExpected: true, Index: idx, Duration: d, MTime: mtime})
 	}
 	m.mu.Lock()
 	history := make(map[int]time.Duration, len(m.byIndex))
