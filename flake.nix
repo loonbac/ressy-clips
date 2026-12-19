@@ -12,6 +12,10 @@
       forSystem = nixpkgs.lib.genAttrs systems;
     in
     {
+      # Activar el daemon como servicio de usuario: services.ressy-clips.enable = true;
+      nixosModules.default = import ./modules/ressy-clips.nix self;
+      homeModules.default = import ./modules/ressy-clips.nix self;
+
       packages = forSystem (
         system:
         let

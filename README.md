@@ -13,6 +13,15 @@ nix run github:loonbac/ressy-clips -- daemon  # daemon headless
 
 Para tener el comando `ressy-clips` permanente, añádelo como input/paquete en tu configuración de NixOS o home-manager (`packages.default` del flake). Sin args abre la TUI; `daemon` corre en headless.
 
+**Activar el servicio en segundo plano (NixOS / home-manager):** importa el módulo del flake y actívalo; al siguiente rebuild el daemon arranca con la sesión gráfica y se reinicia si falla:
+
+```nix
+imports = [ inputs.ressy-clips.nixosModules.default ];  # o .homeModules.default
+services.ressy-clips.enable = true;
+```
+
+Sin NixOS, copia `packaging/ressy-clips.service` a `~/.config/systemd/user/` (ajusta `ExecStart` a tu ruta) y haz `systemctl --user enable --now ressy-clips`. No tengas el servicio y la TUI a la vez: la TUI levanta su propio daemon hijo y duplicaría captura.
+
 ## Requisitos (sin Nix)
 
 - Linux con PipeWire y sesión Wayland (niri).
