@@ -184,6 +184,70 @@ func TestAudioTimelineTruncatesOnProbeFailure(t *testing.T) {
 	}
 }
 
+// El último segmento de audio, aún abierto mientras la captura corre, se
+// incluye con duración estimada (now-start) para que la cobertura llegue al
+// presente. La duración sondeada de un archivo en crecimiento puede quedarse
+// corta; la cota relevante es el tiempo real.
+func TestAudioTimelineIncludesOpenLastSegmentWhileRunning(t *testing.T) {
+	dir := t.TempDir()
+	a0 := filepath.Join(dir, "seg-audio-00000.mka")
+	a1 := filepath.Join(dir, "seg-audio-00001.mka") // abierto (último, running)
+	os.WriteFile(a0, []byte("a"), 0o644)
+	os.WriteFile(a1, []byte("a"), 0o644)
+	base := time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC)
+	// a0 cerró a base+2s y duró 2s => [base, base+2s].
+	os.Chtimes(a0, base.Add(2*time.Second), base.Add(2*time.Second))
+	// a1 abierto: mtime de inicio aproximado; su duración real creció hasta now.
+	os.Chtimes(a1, base.Add(2*time.Second), base.Add(2*time.Second))
+	m := NewManager(Config{SegmentsDir: dir, FFProbeBin: "ffprobe-inexistente-rc-capfix"})
+	m.durations[a0] = 2 * time.Second
+	// a1 sondeado con duración corta (1s) — el archivo está creciendo.
+	m.durations[a1] = 1 * time.Second
+	// "now" es 4s después del inicio: el segmento abierto cubre hasta base+4s.
+	m.nowFn = func() time.Time { return base.Add(4 * time.Second) }
+
+	got := m.audioTimeline(context.Background(), map[int]string{0: a0, 1: a1}, true)
+	if len(got) != 2 {
+		t.Fatalf("timeline = %v, quiero 2 segmentos (incluido el abierto)", got)
+	}
+	if got[0].Path != a0 || !got[0].Start.Equal(base) || !got[0].End.Equal(base.Add(2*time.Second)) {
+		t.Fatalf("seg0 = %+v, quiero [base, base+2s]", got[0])
+	}
+	// El abierto debe extenderse hasta now (max(1s sondeado, 2s estimado)=2s).
+	if got[1].Path != a1 || !got[1].Start.Equal(base.Add(2*time.Second)) || !got[1].End.Equal(base.Add(4*time.Second)) {
+		t.Fatalf("seg1 abierto = %+v, quiero [base+2s, base+4s]", got[1])
+	}
+
+	// Un ref de video cuya cola cae dentro del segmento abierto queda cubierto.
+	paths, _, covered := overlappingAudio(base.Add(2*time.Second), base.Add(3900*time.Millisecond), got)
+	if len(paths) != 1 || !covered {
+		t.Fatalf("overlap cola en abierto: paths=%v covered=%v, quiero cubierto", paths, covered)
+	}
+}
+
+// Con la captura detenida el último segmento se incluye con su duración
+// sondeada (no se omite): todos los segmentos están cerrados.
+func TestAudioTimelineIncludesLastSegmentWhenStopped(t *testing.T) {
+	dir := t.TempDir()
+	a0 := filepath.Join(dir, "seg-audio-00000.mka")
+	a1 := filepath.Join(dir, "seg-audio-00001.mka")
+	os.WriteFile(a0, []byte("a"), 0o644)
+	os.WriteFile(a1, []byte("a"), 0o644)
+	base := time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC)
+	os.Chtimes(a0, base.Add(2*time.Second), base.Add(2*time.Second))
+	os.Chtimes(a1, base.Add(4*time.Second), base.Add(4*time.Second))
+	m := NewManager(Config{SegmentsDir: dir, FFProbeBin: "ffprobe-inexistente-rc-capfix"})
+	m.durations[a0] = 2 * time.Second
+	m.durations[a1] = 2 * time.Second
+	got := m.audioTimeline(context.Background(), map[int]string{0: a0, 1: a1}, false)
+	if len(got) != 2 {
+		t.Fatalf("timeline = %v, quiero 2 segmentos (stopped incluye el último)", got)
+	}
+	if !got[1].End.Equal(base.Add(4 * time.Second)) {
+		t.Fatalf("seg1 end = %v, quiero %v", got[1].End, base.Add(4*time.Second))
+	}
+}
+
 func TestRecorderArgsAlwaysContinuous(t *testing.T) {
 	m := NewManager(Config{Framerate: 60})
 	found := false
