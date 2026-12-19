@@ -231,6 +231,13 @@ func (m *tuiModel) adjust(delta int) {
 	switch m.idx {
 	case fieldVolume:
 		m.cfg.SoundVolume = clamp(m.cfg.SoundVolume+delta*5, 0, 100)
+		// El volumen se guarda al instante: el daemon (hijo o servicio) lo
+		// recarga en vivo sin esperar a guardar con s.
+		if err := m.cfg.Save(m.cfgPath); err != nil {
+			m.status = "error guardando volumen: " + err.Error()
+		} else {
+			m.status = fmt.Sprintf("volumen %d%% (guardado)", m.cfg.SoundVolume)
+		}
 	case fieldRetention:
 		m.cfg.RetentionMinutes = clamp(m.cfg.RetentionMinutes+delta, 1, 120)
 	case fieldDefaultClip:

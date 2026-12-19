@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -83,6 +84,20 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Valores en vivo: el archivo de configuración puede cambiar en caliente
+	// (la TUI guarda al ajustar el volumen) y el daemon los aplica sin reiniciar.
+	live := &liveValues{}
+	live.volume.Store(int32(*soundVolume))
+	live.noFeedback.Store(*noFeedback)
+	live.defaultSecs.Store(int32(*defaultSecs))
+	live.maxSecs.Store(int32(*maxClipSecs))
+	var initMod time.Time
+	var initSize int64
+	if info, err := os.Stat(cfgPath); err == nil {
+		initMod, initSize = info.ModTime(), info.Size()
+	}
+	go watchConfig(ctx, cfgPath, live, initMod, initSize)
+
 	// Fuentes pulse: autodetección solo si hacen falta (captura o voz).
 	if (*monitor == "" || *mic == "") && (!*noCapture || !*noVoice) {
 		autoMic, autoMon, err := capture.DetectPulseSources(ctx, *ffmpegBin)
@@ -127,13 +142,13 @@ func main() {
 		return len(segs) > 0 && !segs[0].Start.After(end.Add(-dur)) && !segs[len(segs)-1].End().Before(end.Add(-250*time.Millisecond))
 	}
 	announce := func(kind feedback.Kind, title, body string) {
-		if *noFeedback {
+		if live.noFeedback.Load() {
 			return
 		}
 		go func() {
 			actx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			if err := feedback.Announce(actx, *ffmpegBin, kind, title, body, *soundVolume); err != nil {
+			if err := feedback.Announce(actx, *ffmpegBin, kind, title, body, int(live.volume.Load())); err != nil {
 				log.Printf("feedback (%s): %v", title, err)
 			}
 		}()
@@ -217,7 +232,7 @@ func main() {
 			} else {
 				log.Printf("escuchando órdenes («Ressy, clipea esto»…)")
 				go voice.Run(ctx, frames, tr, func(end time.Time, transcript string) {
-					cmd, err := grammar.Parse(transcript, time.Duration(*defaultSecs)*time.Second, time.Duration(*maxClipSecs)*time.Second)
+					cmd, err := grammar.Parse(transcript, time.Duration(live.defaultSecs.Load())*time.Second, time.Duration(live.maxSecs.Load())*time.Second)
 					if err != nil {
 						log.Printf("orden ignorada (%v): %q", err, transcript)
 						return
@@ -239,4 +254,52 @@ func main() {
 
 	<-ctx.Done()
 	log.Println("cerrando…")
+}
+
+// liveValues son los ajustes que pueden cambiar en caliente recargando el
+// archivo de configuración (volumen, avisos y duraciones de clip).
+type liveValues struct {
+	volume      atomic.Int32
+	noFeedback  atomic.Bool
+	defaultSecs atomic.Int32
+	maxSecs     atomic.Int32
+}
+
+// watchConfig vigila el archivo de configuración y aplica los cambios en vivo
+// sin reiniciar captura ni voz. Un archivo inválido se loguea y se conserva
+// el valor anterior.
+// lastMod/lastSize los captura el llamante de forma síncrona antes de lanzar
+// la goroutine: si no, un cambio de archivo en esa ventana se perdería.
+func watchConfig(ctx context.Context, path string, live *liveValues, lastMod time.Time, lastSize int64) {
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			info, err := os.Stat(path)
+			if err != nil {
+				continue
+			}
+			if info.ModTime().Equal(lastMod) && info.Size() == lastSize {
+				continue
+			}
+			lastMod, lastSize = info.ModTime(), info.Size()
+			loaded, err := config.Load(path)
+			if err != nil {
+				log.Printf("recargar configuración: %v", err)
+				continue
+			}
+			if err := loaded.Validate(); err != nil {
+				log.Printf("recargar configuración: %v (se mantiene la anterior)", err)
+				continue
+			}
+			live.volume.Store(int32(loaded.SoundVolume))
+			live.noFeedback.Store(loaded.NoFeedback)
+			live.defaultSecs.Store(int32(loaded.DefaultClipSeconds))
+			live.maxSecs.Store(int32(loaded.MaxClipSeconds))
+			log.Printf("configuración recargada: volumen %d%%, avisos=%v, clip por defecto %ds", loaded.SoundVolume, !loaded.NoFeedback, loaded.DefaultClipSeconds)
+		}
+	}
 }
