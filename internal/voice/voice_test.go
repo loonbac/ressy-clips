@@ -310,11 +310,12 @@ func TestRunRejectsUnconfirmedHallucination(t *testing.T) {
 	}
 }
 
-func TestRunAcceptsWhenNoPromptConfirms(t *testing.T) {
-	// La pasada neutra garblea («Recicle peso») pero la sin prompt sí oye la orden.
-	called, text := runOneUtterance(t, confirmFake{primary: "Ressy, clipea esto", neutral: "Recicle peso", noPrompt: "Resi, clipea esto"}, speechLikeFrames(t))
-	if !called || text != "Resi, clipea esto" {
-		t.Fatalf("confirmada por sin-prompt no aceptada: called=%v text=%q", called, text)
+func TestRunRejectsWhenOnlyOneVerifierConfirms(t *testing.T) {
+	// La pasada neutra garblea («Recicle peso») y la sin prompt sí oye la orden:
+	// con votación estricta una sola confirmación no basta (regla anti-alucinación).
+	called, _ := runOneUtterance(t, confirmFake{primary: "Ressy, clipea esto", neutral: "Recicle peso", noPrompt: "Resi, clipea esto"}, speechLikeFrames(t))
+	if called {
+		t.Fatal("una sola confirmación no debe bastar sin wake de audio")
 	}
 }
 
@@ -328,6 +329,41 @@ func TestWriteWAVHeader(t *testing.T) {
 	wav := writeWAV([]int16{1, -1, 100}, 16000)
 	if len(wav) != 44+6 || string(wav[:4]) != "RIFF" || string(wav[8:12]) != "WAVE" {
 		t.Fatalf("WAV mal formado: %d bytes", len(wav))
+	}
+}
+
+func TestConfirmNoWake_AcceptsWhenBothVerifiersAgree(t *testing.T) {
+	got := confirmNoWake("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 21.5, 30*time.Second, 5*time.Minute)
+	if got != "Ressy, clipea 15 segundos" {
+		t.Fatalf("esperaba confirmación, got %q", got)
+	}
+}
+
+func TestConfirmNoWake_RejectsWhenOnlyOneVerifierParses(t *testing.T) {
+	got := confirmNoWake("Ressy, clipea 15 segundos", "Recicle peso", "Resi, clipea 15 segundos", 21.5, 30*time.Second, 5*time.Minute)
+	if got != "" {
+		t.Fatalf("una sola confirmación no basta: %q", got)
+	}
+}
+
+func TestConfirmNoWake_RejectsWhenWakeDistanceTooFar(t *testing.T) {
+	got := confirmNoWake("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 30.0, 30*time.Second, 5*time.Minute)
+	if got != "" {
+		t.Fatalf("distancia lejana no debe confirmar: %q", got)
+	}
+}
+
+func TestConfirmNoWake_RejectsWhenVerifierDurationDiffers(t *testing.T) {
+	got := confirmNoWake("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 30 segundos", 21.5, 30*time.Second, 5*time.Minute)
+	if got != "" {
+		t.Fatalf("duración distinta no debe confirmar: %q", got)
+	}
+}
+
+func TestConfirmNoWake_RejectsGarbledVerifier(t *testing.T) {
+	got := confirmNoWake("Ressy, clipea 15 segundos", "(música)", "(ruido)", 21.5, 30*time.Second, 5*time.Minute)
+	if got != "" {
+		t.Fatalf("verificador garbled no debe confirmar: %q", got)
 	}
 }
 
