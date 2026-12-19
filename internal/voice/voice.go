@@ -121,6 +121,9 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 					log.Printf("descartado: sin estructura silábica (sonido impulsivo)")
 					return
 				}
+				// Wake acústico: si suena a «Ressy» en esta voz, la pasada con
+				// prompt basta; si no, mandan los votos sin sesgo de abajo.
+				wake := wakeLikely(samples)
 				normalizeUtterance(samples) // nivel parejo lejos/cerca del micrófono, sin recortar
 				text, err := tr.Transcribe(ctx, samples, DefaultSampleRate)
 				if err != nil {
@@ -132,7 +135,7 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 				// prompt) deben confirmar al menos una. El tarareo/la carraspera
 				// solo consiguen el voto del prompt; una orden real repetida en
 				// voz baja puede fallar una pasada y aun así confirmarse en la otra.
-				if _, perr := grammar.Parse(text, 30*time.Second, 5*time.Minute); perr == nil {
+				if _, perr := grammar.Parse(text, 30*time.Second, 5*time.Minute); perr == nil && !wake {
 					if ct, ok := tr.(ConfirmTranscriber); ok {
 						confirmed := ""
 						for _, verify := range []func(ctx context.Context, s []int16, sr int) (string, error){
