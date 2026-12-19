@@ -310,7 +310,7 @@ func speechLikeFrames(t *testing.T) func() []int16 {
 }
 
 func TestRunRejectsUnconfirmedHallucination(t *testing.T) {
-	called, _ := runOneUtterance(t, confirmFake{primary: "Ressy, clipea un minuto", neutral: "(música)", noPrompt: "(música)"}, speechLikeFrames(t))
+	called, _ := runOneUtterance(t, confirmFake{primary: "Ressy, el clip está bien buena", neutral: "(música)", noPrompt: "(música)"}, speechLikeFrames(t))
 	if called {
 		t.Fatal("la alucinación sin confirmación no debe llegar al handler")
 	}
@@ -318,17 +318,18 @@ func TestRunRejectsUnconfirmedHallucination(t *testing.T) {
 
 func TestRunRejectsWhenOnlyOneVerifierConfirms(t *testing.T) {
 	// La pasada neutra garblea («Recicle peso») y la sin prompt sí oye la orden:
-	// sin wake de audio una sola confirmación no basta (regla anti-alucinación).
-	called, _ := runOneUtterance(t, confirmFake{primary: "Ressy, clipea esto", neutral: "Recicle peso", noPrompt: "Resi, clipea esto"}, speechLikeFrames(t))
+	// sin orden estricta en el primario una sola confirmación no basta.
+	called, _ := runOneUtterance(t, confirmFake{primary: "Ressy, el clip está bien buena", neutral: "Recicle peso", noPrompt: "Resi, el clip está bien buena"}, speechLikeFrames(t))
 	if called {
-		t.Fatal("una sola confirmación no debe bastar sin wake de audio")
+		t.Fatal("una sola confirmación no debe bastar sin orden estricta")
 	}
 }
 
 func TestRunRejectsHallucinationWithZeroVerifiers(t *testing.T) {
 	// Aunque la distancia de wake caiga en zona gris, el wake no acepta por sí
-	// solo: si ambas pasadas sin sesgo garblean, la alucinación se rechaza.
-	called, _ := runOneUtterance(t, confirmFake{primary: "Ressy, clipea un minuto", neutral: "(música)", noPrompt: "(ruido)"}, speechLikeFrames(t))
+	// solo: sin orden estricta y con ambas pasadas sin sesgo garbleadas, la
+	// alucinación se rechaza.
+	called, _ := runOneUtterance(t, confirmFake{primary: "Ressy, el clip está bien buena", neutral: "(música)", noPrompt: "(ruido)"}, speechLikeFrames(t))
 	if called {
 		t.Fatal("una alucinación sin verificadores no debe llegar al handler")
 	}
@@ -392,16 +393,16 @@ func TestConfirmOrder_AcceptsNoWakeWithBothVerifiersSameDuration(t *testing.T) {
 }
 
 func TestConfirmOrder_RejectsNoWakeWithOneVerifier(t *testing.T) {
-	got := confirmOrder("Ressy, clipea 15 segundos", "Recicle peso", "Resi, clipea 15 segundos", 21.5, false, 0, 30*time.Second, 5*time.Minute)
+	got := confirmOrder("Ressy, el clip está bien buena", "Recicle peso", "Resi, el clip está bien buena", 21.5, false, 0, 30*time.Second, 5*time.Minute)
 	if got != "" {
 		t.Fatalf("una sola confirmación no basta: %q", got)
 	}
 }
 
 func TestConfirmOrder_RejectsWakeDistanceTooFar(t *testing.T) {
-	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 26.0, false, 0, 30*time.Second, 5*time.Minute)
+	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 28.0, false, 0, 30*time.Second, 5*time.Minute)
 	if got != "" {
-		t.Fatalf("distancia >=26 no debe confirmar sin wake: %q", got)
+		t.Fatalf("distancia >=28 no debe confirmar: %q", got)
 	}
 	got = confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 30.0, true, 300, 30*time.Second, 5*time.Minute)
 	if got != "" {
@@ -410,9 +411,55 @@ func TestConfirmOrder_RejectsWakeDistanceTooFar(t *testing.T) {
 }
 
 func TestConfirmOrder_RejectsGarbledVerifier(t *testing.T) {
-	got := confirmOrder("Ressy, clipea 15 segundos", "(música)", "(ruido)", 21.5, false, 0, 30*time.Second, 5*time.Minute)
+	got := confirmOrder("Ressy, el clip está bien buena", "(música)", "(ruido)", 21.5, false, 0, 30*time.Second, 5*time.Minute)
 	if got != "" {
 		t.Fatalf("verificador garbled no debe confirmar: %q", got)
+	}
+}
+
+func TestConfirmOrder_V4Matrix(t *testing.T) {
+	cases := []struct {
+		name                       string
+		primary, neutral, noPrompt string
+		wakeDist                   float64
+		wake                       bool
+		wakeOffsetMs               int
+		want                       string
+	}{
+		{"strict fast path zero verifiers dist24.7 offset1150", "Resy, saca un clip.", "(música)", "(ruido)", 24.7, false, 1150, "Resy, saca un clip."},
+		{"strict fast path zero verifiers dist26.8 offset850", "Ressy, clipea.", "(música)", "(ruido)", 26.8, false, 850, "Ressy, clipea."},
+		{"clip noun false positive shaped candidate", "La firma sí, el clip está bien buena", "(música)", "(ruido)", 24.5, false, 950, ""},
+		{"late offset strict zero verifiers", "Resy, saca un clip.", "(música)", "(ruido)", 18.6, false, 3500, ""},
+		{"deep offset strict zero verifiers", "Resy, saca un clip.", "(música)", "(ruido)", 21.7, false, 1850, ""},
+		{"audit both verifiers same duration dist25 offset3500", "Resy, saca un clip.", "Resi, saca un clip.", "Reci, saca un clip.", 25.0, false, 3500, "Resy, saca un clip."},
+		{"audit one verifier rejects", "Resy, saca un clip.", "Recicle peso", "Reci, saca un clip.", 25.0, false, 3500, ""},
+		{"distance 28 rejects even with wake and strict text", "Resy, saca un clip.", "(música)", "(ruido)", 28.0, true, 300, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := confirmOrder(tc.primary, tc.neutral, tc.noPrompt, tc.wakeDist, tc.wake, tc.wakeOffsetMs, 30*time.Second, 5*time.Minute)
+			if got != tc.want {
+				t.Fatalf("confirmOrder = %q, quiero %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStrictCommand(t *testing.T) {
+	cases := map[string]bool{
+		"Ressy, clipea esto.":     true,
+		"Resy, saca un clip.":     true,
+		"saca un clip":            true,
+		"el clip está bien buena": false,
+		"clipea esto":             false,
+		"Presi, lipea esto":       false,
+		"RESSY, ¡CLIPEA ESTO!":    true,
+		"¡Resy! Saca un clip.":    true,
+	}
+	for text, want := range cases {
+		if got := strictCommand(text); got != want {
+			t.Errorf("strictCommand(%q) = %v, quiero %v", text, got, want)
+		}
 	}
 }
 

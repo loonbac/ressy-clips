@@ -37,7 +37,7 @@ type ConfirmTranscriber interface {
 }
 
 const (
-	wakeConfirmMaxDist = 22.0
+	wakeConfirmMaxDist = 28.0
 	nearMissMaxDist    = 26.0
 	wakeFastPathMaxMs  = 1500
 )
@@ -75,17 +75,47 @@ func collapseRepeatedSentences(text string) string {
 	return out
 }
 
+// strictCommand exige en el texto primario una orden explícita: un verbo de
+// clip («clipea», «clipe» o «saca») como token, y el nombre «Ressy» (variante a
+// distancia Damerau-Levenshtein <=2) en el mismo texto, salvo con «saca».
+func strictCommand(text string) bool {
+	tokens := grammar.NormalizeTokens(text)
+	hasVerb := false
+	verbIsSaca := false
+	for _, t := range tokens {
+		switch t {
+		case "clipea", "clipe":
+			hasVerb = true
+		case "saca":
+			hasVerb = true
+			verbIsSaca = true
+		}
+	}
+	if !hasVerb {
+		return false
+	}
+	if verbIsSaca {
+		return true
+	}
+	for _, t := range tokens {
+		if grammar.IsStrictWakeToken(t) {
+			return true
+		}
+	}
+	return false
+}
+
 // confirmOrder acepta una orden con aceptación por capas: el primario debe
-// parsear. Ruta rápida: wake de audio, distancia <22 y wake dentro de los
-// primeros 1500 ms (sin verificadores). Ruta de auditoría: distancia <26 y
-// AMBOS verificadores parsean con la misma duración que el primario. Devuelve
-// el texto confirmado o "" si no se confirma.
+// parsear. Ruta rápida: distancia <28, wake dentro de los primeros 1500 ms y
+// texto primario con orden estricta (verbo de clip + nombre o «saca»). Ruta de
+// auditoría: distancia <26 y AMBOS verificadores parsean con la misma duración
+// que el primario. Devuelve el texto confirmado o "" si no se confirma.
 func confirmOrder(primaryText, neutralText, noPromptText string, wakeDist float64, wake bool, wakeOffsetMs int, def, max time.Duration) string {
 	primary, err := grammar.Parse(primaryText, def, max)
 	if err != nil {
 		return ""
 	}
-	if wake && wakeDist < wakeConfirmMaxDist && wakeOffsetMs <= wakeFastPathMaxMs {
+	if wakeDist < wakeConfirmMaxDist && wakeOffsetMs <= wakeFastPathMaxMs && strictCommand(primaryText) {
 		return primaryText
 	}
 	neutral, nErr := grammar.Parse(neutralText, def, max)
@@ -252,7 +282,7 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 						verifNeutral := nErr == nil
 						verifNoPrompt := npErr == nil
 						mismaDur := verifNeutral && verifNoPrompt && neutralCmd.Duration == cmd.Duration && noPromptCmd.Duration == cmd.Duration
-						log.Printf("orden no confirmada (dist=%.1f wake=%v offset=%dms verif=%v/%v mismaDur=%v): %q", wakeDist, wake, wakeOffMs, verifNeutral, verifNoPrompt, mismaDur, text)
+						log.Printf("orden no confirmada (dist=%.1f wake=%v offset=%dms verif=%v/%v mismaDur=%v strict=%v): %q", wakeDist, wake, wakeOffMs, verifNeutral, verifNoPrompt, mismaDur, strictCommand(text), text)
 						return
 					}
 					text = confirmed
