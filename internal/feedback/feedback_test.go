@@ -9,7 +9,7 @@ import (
 )
 
 func TestSingleClipSoundIsValidWAV48kWithTail(t *testing.T) {
-	data, err := soundData(Success)
+	data, err := soundData(Detection)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,13 +25,14 @@ func TestSingleClipSoundIsValidWAV48kWithTail(t *testing.T) {
 	}
 }
 
-func TestOnlySuccessHasSound(t *testing.T) {
-	if _, ok := beepFile(Success); !ok {
-		t.Fatal("Success debe tener el sonido único del proceso")
+func TestBeepPolicyDetectionOnly(t *testing.T) {
+	file, ok := beepFile(Detection)
+	if !ok || file != "sounds/clip.wav" {
+		t.Fatalf("Detection debe tener el sonido único: ok=%v file=%q", ok, file)
 	}
-	for _, kind := range []Kind{Detection, Error} {
+	for _, kind := range []Kind{Success, Error} {
 		if _, ok := beepFile(kind); ok {
-			t.Fatalf("kind %v no debe sonar (un solo anuncio sonoro por proceso)", kind)
+			t.Fatalf("kind %v no debe sonar (solo se anuncia la detección)", kind)
 		}
 	}
 }

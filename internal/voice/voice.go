@@ -254,38 +254,42 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 						}
 					}
 				}
-				// Confirmación anti-alucinación unificada: TODO candidato parseado
-				// (con o sin wake) se contrasta con AMBAS pasadas sin sesgo. El wake
-				// solo relaja la distancia requerida; nunca acepta por sí solo.
+				// Confirmación anti-alucinación: la ruta rápida (dist<28,
+				// offset<=1500 ms y orden estricta) acepta sin verificadores; si no,
+				// se corren AMBAS pasadas sin sesgo y confirma solo la ruta de
+				// auditoría (dist<26 y ambas con la misma duración que el primario).
 				if cmd, perr := grammar.Parse(text, 30*time.Second, 5*time.Minute); perr == nil {
 					log.Printf("candidato parseado (dist=%.1f, wake=%v, dur=%s): %q", wakeDist, wake, cmd.Duration, text)
-					neutralText, noPromptText := "", ""
-					if ct, ok := tr.(ConfirmTranscriber); ok {
-						var nErr error
-						neutralText, nErr = ct.TranscribeNeutral(ctx, samples, DefaultSampleRate)
-						if nErr != nil {
-							log.Printf("confirmación neutral: %v", nErr)
-							neutralText = ""
-						}
-						var npErr error
-						noPromptText, npErr = ct.TranscribeNoPrompt(ctx, samples, DefaultSampleRate)
-						if npErr != nil {
-							log.Printf("confirmación sin prompt: %v", npErr)
-							noPromptText = ""
-						}
-					}
 					wakeOffMs := wakeOff * 1000 / DefaultSampleRate
-					confirmed := confirmOrder(text, neutralText, noPromptText, wakeDist, wake, wakeOffMs, 30*time.Second, 5*time.Minute)
-					if confirmed == "" {
-						neutralCmd, nErr := grammar.Parse(neutralText, 30*time.Second, 5*time.Minute)
-						noPromptCmd, npErr := grammar.Parse(noPromptText, 30*time.Second, 5*time.Minute)
-						verifNeutral := nErr == nil
-						verifNoPrompt := npErr == nil
-						mismaDur := verifNeutral && verifNoPrompt && neutralCmd.Duration == cmd.Duration && noPromptCmd.Duration == cmd.Duration
-						log.Printf("orden no confirmada (dist=%.1f wake=%v offset=%dms verif=%v/%v mismaDur=%v strict=%v): %q", wakeDist, wake, wakeOffMs, verifNeutral, verifNoPrompt, mismaDur, strictCommand(text), text)
-						return
+					fastOK := wakeDist < wakeConfirmMaxDist && wakeOffMs <= wakeFastPathMaxMs && strictCommand(text)
+					if !fastOK {
+						neutralText, noPromptText := "", ""
+						if ct, ok := tr.(ConfirmTranscriber); ok {
+							var nErr error
+							neutralText, nErr = ct.TranscribeNeutral(ctx, samples, DefaultSampleRate)
+							if nErr != nil {
+								log.Printf("confirmación neutral: %v", nErr)
+								neutralText = ""
+							}
+							var npErr error
+							noPromptText, npErr = ct.TranscribeNoPrompt(ctx, samples, DefaultSampleRate)
+							if npErr != nil {
+								log.Printf("confirmación sin prompt: %v", npErr)
+								noPromptText = ""
+							}
+						}
+						confirmed := confirmOrder(text, neutralText, noPromptText, wakeDist, wake, wakeOffMs, 30*time.Second, 5*time.Minute)
+						if confirmed == "" {
+							neutralCmd, nErr := grammar.Parse(neutralText, 30*time.Second, 5*time.Minute)
+							noPromptCmd, npErr := grammar.Parse(noPromptText, 30*time.Second, 5*time.Minute)
+							verifNeutral := nErr == nil
+							verifNoPrompt := npErr == nil
+							mismaDur := verifNeutral && verifNoPrompt && neutralCmd.Duration == cmd.Duration && noPromptCmd.Duration == cmd.Duration
+							log.Printf("orden no confirmada (dist=%.1f wake=%v offset=%dms verif=%v/%v mismaDur=%v strict=%v): %q", wakeDist, wake, wakeOffMs, verifNeutral, verifNoPrompt, mismaDur, strictCommand(text), text)
+							return
+						}
+						text = confirmed
 					}
-					text = confirmed
 				}
 				log.Printf("transcripción: %q", text)
 				onUtterance(end, text)
