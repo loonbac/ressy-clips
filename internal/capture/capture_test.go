@@ -34,8 +34,8 @@ func TestRemoveEmptySegments(t *testing.T) {
 	}
 }
 
-func TestRecorderArgsNoDamage(t *testing.T) {
-	m := NewManager(Config{NoDamage: true, Framerate: 60})
+func TestRecorderArgsAlwaysContinuous(t *testing.T) {
+	m := NewManager(Config{Framerate: 60})
 	found := false
 	for _, a := range m.recorderArgs() {
 		if a == "--no-damage" {
@@ -44,11 +44,5 @@ func TestRecorderArgsNoDamage(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("sin --no-damage: %v", m.recorderArgs())
-	}
-	m2 := NewManager(Config{Framerate: 60})
-	for _, a := range m2.recorderArgs() {
-		if a == "--no-damage" {
-			t.Fatal("sin NoDamage no debe aparecer --no-damage")
-		}
 	}
 }

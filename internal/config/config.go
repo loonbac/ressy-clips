@@ -36,7 +36,6 @@ type Config struct {
 	WhisperLang        string `json:"whisper_lang"`
 	NoVoice            bool   `json:"no_voice"`
 	NoFeedback         bool   `json:"no_feedback"`
-	NoDamage           bool   `json:"no_damage"`    // captura continua (wf-recorder --no-damage)
 	SoundVolume        int    `json:"sound_volume"` // 0-100, volumen del sonido de clip
 }
 
@@ -66,8 +65,9 @@ func Defaults() Config {
 		WhisperBin:         "whisper-cli",
 		WhisperLang:        "es",
 		SoundVolume:        80,
-		ClipsDir:           filepath.Join(homeDir(), "Videos", "Ressy-Clips"),
-		SegmentsDir:        filepath.Join(os.TempDir(), "ressy-clips", "segments"),
+
+		ClipsDir:    filepath.Join(homeDir(), "Videos", "Ressy-Clips"),
+		SegmentsDir: filepath.Join(os.TempDir(), "ressy-clips", "segments"),
 	}
 }
 
