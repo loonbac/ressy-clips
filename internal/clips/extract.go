@@ -17,8 +17,8 @@ import (
 )
 
 var (
-	ErrBeforeRetention = errors.New("la ventana pedida precede a lo retenido en disco")
-	ErrNoSegments      = errors.New("no hay segmentos para la ventana pedida")
+	ErrBeforeRetention  = errors.New("la ventana pedida precede a lo retenido en disco")
+	ErrNoSegments       = errors.New("no hay segmentos para la ventana pedida")
 	ErrInvalidDuration  = errors.New("duración de clip no válida")
 	ErrWindowNotCovered = errors.New("los segmentos no cubren toda la ventana pedida")
 )
@@ -100,13 +100,32 @@ func Extract(ctx context.Context, ffmpegBin string, segments []SegmentRef, end t
 	tmpFile.Close()
 	defer os.Remove(tmpPath)
 
+	// Dos pasos: primero el concat entero a un único archivo y después el
+	// recorte con -ss de entrada. Con -ss de salida sobre el concat, el video
+	// conservaba el pts del primer keyframe (empieza, p. ej., en 3,514 s)
+	// mientras el audio se rebaseaba a 0: clip congelado al abrir y A/V
+	// desincronizado. Medido: en dos pasos ambas pistas empiezan en 0,000.
+	wholeFile, err := os.CreateTemp("", ".ressy-whole-*.mkv")
+	if err != nil {
+		return fmt.Errorf("crear temporal concat: %w", err)
+	}
+	wholePath := wholeFile.Name()
+	wholeFile.Close()
+	defer os.Remove(wholePath)
+
+	concatArgs := []string{"-hide_banner", "-loglevel", "error", "-y",
+		"-f", "concat", "-safe", "0", "-i", listFile.Name(),
+		"-c", "copy", wholePath}
+	out, err := exec.CommandContext(ctx, ffmpegBin, concatArgs...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("ffmpeg concat: %w: %s", err, strings.TrimSpace(string(out)))
+	}
 	offset := windowStart.Sub(chosen[0].Start).Seconds()
 	args := []string{"-hide_banner", "-loglevel", "error", "-y",
-		"-f", "concat", "-safe", "0", "-i", listFile.Name(),
-		"-ss", strconv.FormatFloat(offset, 'f', 3, 64),
+		"-ss", strconv.FormatFloat(offset, 'f', 3, 64), "-i", wholePath,
 		"-t", strconv.FormatFloat(duration.Seconds(), 'f', 3, 64),
 		"-c", "copy", "-movflags", "+faststart", tmpPath}
-	out, err := exec.CommandContext(ctx, ffmpegBin, args...).CombinedOutput()
+	out, err = exec.CommandContext(ctx, ffmpegBin, args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("ffmpeg remux: %w: %s", err, strings.TrimSpace(string(out)))
 	}

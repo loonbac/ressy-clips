@@ -122,3 +122,47 @@ func TestExtractBeforeRetentionLeavesNoFile(t *testing.T) {
 		t.Fatalf("no debía quedar archivo; stat err = %v", statErr)
 	}
 }
+
+// Regresión: con -ss de salida + copy, el video conservaba el pts del primer
+// keyframe (p. ej. 3,514 s) mientras el audio se rebaseaba a 0: el clip se
+// abría congelado y con audio/video desincronizados. Las pistas deben
+// empezar alineadas.
+func TestExtractAlignsStreamStarts(t *testing.T) {
+	ff := ffmpegPath(t)
+	tmp := t.TempDir()
+	segs := makeSegments(t, tmp)
+	end := segs[len(segs)-1].End()
+	out := filepath.Join(tmp, "aligned.mp4")
+	if err := Extract(context.Background(), ff, segs, end, 3*time.Second, out); err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe no disponible")
+	}
+	outBytes, err := exec.Command(ffprobe, "-v", "error",
+		"-show_entries", "stream=codec_type,start_time",
+		"-of", "csv=p=0", out).Output()
+	if err != nil {
+		t.Fatalf("ffprobe: %v", err)
+	}
+	starts := map[string]float64{}
+	for _, line := range strings.Split(strings.TrimSpace(string(outBytes)), "\n") {
+		f := strings.Split(line, ",")
+		if len(f) != 2 {
+			continue
+		}
+		v, perr := strconv.ParseFloat(f[1], 64)
+		if perr != nil {
+			t.Fatalf("start_time no numérico: %q", line)
+		}
+		starts[f[0]] = v
+	}
+	diff := starts["video"] - starts["audio"]
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > 0.1 {
+		t.Fatalf("pistas desalineadas: video=%.3f audio=%.3f", starts["video"], starts["audio"])
+	}
+}
