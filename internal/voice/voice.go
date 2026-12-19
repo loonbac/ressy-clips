@@ -107,6 +107,9 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 				// los gates de promedio no castigan el resto (p. ej. tarareo
 				// antes de la orden en el mismo segmento).
 				wakeOff, wake := wakeOffset(samples)
+				if wake {
+					log.Printf("wake confirmado (offset %d ms)", wakeOff*1000/DefaultSampleRate)
+				}
 				if !wake && isTonal(samples) {
 					// Tarareo/canto sin palabras: ni se transcribe (con prompt,
 					// whisper alucinaba «Ressy, clipea un minuto» sobre la melodía).
