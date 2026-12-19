@@ -19,6 +19,10 @@ import wave
 import numpy as np
 
 SR = 16000
+# Hueco de sala entre frases de la grabación fuente: se usa como ruido para
+# aumentar las plantillas (la voz en vivo llega mezclada con el ambiente).
+NOISE_SEGMENT = (33.0, 34.0)
+AUGMENT_SNRS = (10, 5)
 # Inicios (s) de las seis frases «Ressy, …» en la grabación fuente.
 PHRASE_STARTS = [28.6, 31.6, 35.6, 38.0, 41.7, 45.0]
 WINDOW_S = 0.5
@@ -68,11 +72,31 @@ def main() -> None:
     raw = w.readframes(w.getnframes())
     sr = w.getframerate()
     x = np.frombuffer(raw, dtype=np.int16).astype(np.float64) / 32768.0
+    def mix_snr(sig, noise, snr_db):
+        snr = 10 ** (snr_db / 10)
+        ps = float(np.mean(sig**2))
+        pn = float(np.mean(noise**2))
+        if pn == 0:
+            return sig
+        g = math.sqrt(ps / (snr * pn))
+        reps = math.ceil(len(sig) / len(noise))
+        return sig + np.tile(noise, reps)[:len(sig)] * g
+
+    noise_pool = x[int(NOISE_SEGMENT[0] * sr):int(NOISE_SEGMENT[1] * sr)]
     templates = []
-    for a in PHRASE_STARTS:
-        seg = x[int(a * sr):int((a + WINDOW_S) * sr)]
+
+    def add(seg):
         feat = mfcc(seg, sr)
         templates.append([[round(float(v), 4) for v in row] for row in feat])
+
+    windows = []
+    for a in PHRASE_STARTS:
+        seg = x[int(a * sr):int((a + WINDOW_S) * sr)]
+        windows.append(seg)
+        add(seg)
+    for seg in windows:
+        for snr in AUGMENT_SNRS:
+            add(mix_snr(seg, noise_pool, snr))
     with open(dst, "w") as f:
         json.dump({"window_s": WINDOW_S, "threshold": 22.0, "templates": templates}, f)
     print(f"{len(templates)} plantillas -> {dst}")
