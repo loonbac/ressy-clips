@@ -47,14 +47,17 @@ in
         "pipewire.service"
         "wireplumber.service"
       ];
-      environment = {
-        WAYLAND_DISPLAY = cfg.waylandDisplay;
-        # El user manager no siempre trae el PATH del sistema (niri/notify-send
-        # viven ahí; sin esto la autodetección de salida y las notificaciones
-        # fallan en silencio dentro del servicio).
-        PATH = "/run/wrappers/bin:/run/current-system/sw/bin";
-      };
+      # Vía serviceConfig.Environment y no environment.*: la definición plana
+      # de PATH entra en conflicto con la del sistema para unidades de usuario
+      # (conflicting definition values sin mkForce en el consumidor). El PATH
+      # del sistema hace falta porque el user manager no siempre lo trae
+      # (niri/notify-send viven ahí; sin él la autodetección de salida y las
+      # notificaciones fallan en silencio dentro del servicio).
       serviceConfig = {
+        Environment = [
+          "WAYLAND_DISPLAY=${cfg.waylandDisplay}"
+          "PATH=/run/wrappers/bin:/run/current-system/sw/bin"
+        ];
         ExecStart = "${lib.getExe cfg.package} daemon";
         Restart = "on-failure";
         RestartSec = 5;
