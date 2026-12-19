@@ -59,60 +59,93 @@ func validateTemplates(wt wakeTemplates) error {
 	return nil
 }
 
-// wakeLikely dice si el inicio del enunciado suena a «Ressy» en esta voz.
+// wakeLikely dice si en algún punto del enunciado suena «Ressy» en esta voz.
+// Desliza la ventana de 0,5 s cada 50 ms sobre TODO el enunciado (como los
+// motores de wake-word en streaming): la palabra puede caer a mitad de un
+// segmento largo mezclado con audio ambiente, no solo al inicio. Cada ventana
+// lleva su propia normalización MFCC (igual que las plantillas); salida
+// temprana en cuanto una ventana baja del umbral.
 func wakeLikely(samples []int16) bool {
+	_, ok := wakeOffset(samples)
+	return ok
+}
+
+// wakeOffset devuelve el desplazamiento en samples de la ventana que mejor
+// encaja con una plantilla, y si esa distancia baja del umbral.
+func wakeOffset(samples []int16) (int, bool) {
 	wt, err := loadWakeTemplates()
 	if err != nil || len(wt.Templates) == 0 {
-		return false
+		return 0, false
 	}
-	// Deslizar la ventana sobre el primer segundo del enunciado: el ataque de
-	// la palabra no siempre cae en el primer frame activo (pre-roll, ruido
-	// previo, umbral adaptativo) y el DTW necesita la alineación.
 	winN := int(wt.WindowS * DefaultSampleRate)
-	first := firstActive(samples)
-	if first < 0 {
-		return false
+	if len(samples) < winN/2 {
+		return 0, false
 	}
 	best := math.Inf(1)
-	for off := 0; off <= DefaultSampleRate; off += 1600 {
-		start := first + off
-		if start >= len(samples) {
-			break
-		}
-		end := start + winN
+	bestOff := 0
+	for off := 0; off+winN/2 <= len(samples); off += 800 {
+		end := off + winN
 		if end > len(samples) {
 			end = len(samples)
 		}
-		if end-start < winN/2 {
-			break
+		feat := mfcc(samples[off:end])
+		if len(feat) == 0 {
+			continue
 		}
-		feat := mfcc(samples[start:end])
 		for _, tmpl := range wt.Templates {
 			if d := dtwDistance(feat, tmpl); d < best {
 				best = d
+				bestOff = off
 			}
 		}
 		if best < wt.Threshold {
-			return true
+			return bestOff, true
 		}
 	}
-	return best < wt.Threshold
+	return bestOff, false
 }
 
-// firstActive devuelve el índice del primer frame con RMS > 0,003, o -1.
-func firstActive(samples []int16) int {
-	const frame = FrameSamples
-	for i := 0; i+frame <= len(samples); i += frame {
-		var sq float64
-		for _, s := range samples[i : i+frame] {
-			v := float64(s) / 32768.0
-			sq += v * v
+type melBankData struct {
+	hann    []float64
+	filters [][fftSizeConst/2 + 1]float64
+}
+
+const fftSizeConst = 512
+
+var getMelBank = sync.OnceValues(func() (melBankData, error) {
+	const winSize = 400
+	hann := make([]float64, winSize)
+	for n := range hann {
+		hann[n] = 0.5 - 0.5*math.Cos(2*math.Pi*float64(n)/float64(winSize-1))
+	}
+	hz2mel := func(f float64) float64 { return 2595 * math.Log10(1+f/700) }
+	mel2hz := func(m float64) float64 { return 700 * (math.Pow(10, m/2595) - 1) }
+	lo, hi := hz2mel(0), hz2mel(float64(DefaultSampleRate)/2)
+	bins := make([]int, 28)
+	for k := range bins {
+		f := mel2hz(lo + (hi-lo)*float64(k)/27)
+		bins[k] = int(math.Round(f * fftSizeConst / float64(DefaultSampleRate)))
+	}
+	filters := make([][fftSizeConst/2 + 1]float64, 26)
+	for m := 0; m < 26; m++ {
+		a, b, c := bins[m], bins[m+1], bins[m+2]
+		for k := a; k < b && k < len(filters[m]); k++ {
+			filters[m][k] = float64(k-a) / float64(max(b-a, 1))
 		}
-		if math.Sqrt(sq/float64(frame)) > 0.003 {
-			return i
+		for k := b; k < c && k < len(filters[m]); k++ {
+			filters[m][k] = float64(c-k) / float64(max(c-b, 1))
 		}
 	}
-	return -1
+	return melBankData{hann: hann, filters: filters}, nil
+})
+
+func melBank() melBankData {
+	bank, err := getMelBank()
+	if err != nil {
+		// getMelBank no tiene rutas de error: el fallo sería un defecto de código.
+		panic(err)
+	}
+	return bank
 }
 
 // mfccReplica extrae 12 MFCC con los parámetros exactos del prototipo:
@@ -141,30 +174,8 @@ func mfcc(samples []int16) [][]float64 {
 			pre[i] = x[i] - 0.97*x[i-1]
 		}
 	}
-	hann := make([]float64, winSize)
-	for n := range hann {
-		hann[n] = 0.5 - 0.5*math.Cos(2*math.Pi*float64(n)/float64(winSize-1))
-	}
-	// Banco mel triangular (26 filtros sobre 257 bins).
-	hz2mel := func(f float64) float64 { return 2595 * math.Log10(1+f/700) }
-	mel2hz := func(m float64) float64 { return 700 * (math.Pow(10, m/2595) - 1) }
-	lo, hi := hz2mel(0), hz2mel(float64(DefaultSampleRate)/2)
-	bins := make([]int, numMel+2)
-	for k := range bins {
-		f := mel2hz(lo + (hi-lo)*float64(k)/float64(numMel+1))
-		bins[k] = int(math.Round(f * fftSize / float64(DefaultSampleRate)))
-	}
-	filters := make([][fftSize/2 + 1]float64, numMel)
-	for m := 0; m < numMel; m++ {
-		a, b, c := bins[m], bins[m+1], bins[m+2]
-		for k := a; k < b && k < len(filters[m]); k++ {
-			filters[m][k] = float64(k-a) / float64(max(b-a, 1))
-		}
-		for k := b; k < c && k < len(filters[m]); k++ {
-			filters[m][k] = float64(c-k) / float64(max(c-b, 1))
-		}
-	}
-
+	hann := melBank().hann
+	filters := melBank().filters
 	var feats [][]float64
 	buf := make([]complex128, fftSize)
 	for start := 0; start+winSize <= len(pre); start += hop {
