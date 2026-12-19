@@ -69,7 +69,11 @@ func TestWakeGateOnRealRecordings(t *testing.T) {
 	}
 	negatives := []string{"hum.wav", "carraspera.wav"}
 	for _, name := range negatives {
-		for j, utt := range segmentUtterances(loadFixture(t, name)) {
+		utts := segmentUtterances(loadFixture(t, name))
+		if len(utts) == 0 {
+			t.Errorf("%s: el segmentador no emitió enunciados (negativo vacuo)", name)
+		}
+		for j, utt := range utts {
 			if wakeLikely(utt) {
 				t.Errorf("%s enunciado %d: falso positivo de wake", name, j)
 			}

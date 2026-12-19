@@ -49,7 +49,7 @@ func TestWakeTemplatesLoaded(t *testing.T) {
 }
 
 func TestValidateTemplatesRejectsMalformed(t *testing.T) {
-	bad := wakeTemplates{Templates: [][][]float64{{{1, 2, 3}}}}
+	bad := wakeTemplates{WindowS: 0.5, Threshold: 22, Templates: [][][]float64{{{1, 2, 3}}}}
 	if err := validateTemplates(bad); err == nil {
 		t.Fatal("plantilla corta debe rechazarse")
 	}
