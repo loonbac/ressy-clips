@@ -138,12 +138,10 @@ func TestRunDoesNotBlockOnTranscription(t *testing.T) {
 	defer cancel()
 	go Run(ctx, frames, tr, func(end time.Time, transcript string) { mu.Lock(); ends = append(ends, end); mu.Unlock() })
 	rng := rand.New(rand.NewSource(7))
+	frameN := 0
 	noiseFrame := func() []int16 {
-		f := make([]int16, FrameSamples)
-		for i := range f {
-			f[i] = int16(rng.Intn(12001) - 6000)
-		}
-		return f
+		frameN++
+		return speechLikeFrame(rng, frameN%9 < 6)
 	}
 	sendUtterance := func() {
 		for i := 0; i < 30; i++ {
@@ -272,14 +270,12 @@ func TestRunRejectsTonalHumming(t *testing.T) {
 
 func TestRunAcceptsSpeechLikeAudio(t *testing.T) {
 	rng := rand.New(rand.NewSource(42))
-	noiseFrame := func() []int16 {
-		f := make([]int16, FrameSamples)
-		for i := range f {
-			f[i] = int16(rng.Intn(12001) - 6000)
-		}
-		return f
+	n := 0
+	makeFrame := func() []int16 {
+		n++
+		return speechLikeFrame(rng, n%9 < 6)
 	}
-	called, text := runOneUtterance(t, orderTranscriber{"Reci, clipe a esto"}, noiseFrame)
+	called, text := runOneUtterance(t, orderTranscriber{"Reci, clipe a esto"}, makeFrame)
 	if !called || text != "Reci, clipe a esto" {
 		t.Fatalf("audio tipo voz no aceptado: called=%v text=%q", called, text)
 	}
