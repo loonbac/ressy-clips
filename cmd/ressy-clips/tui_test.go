@@ -90,3 +90,12 @@ func TestTUIAdjustVolume(t *testing.T) {
 		t.Fatalf("volumen sin tope: %d", m.cfg.SoundVolume)
 	}
 }
+
+func TestTUIToggleNoDamage(t *testing.T) {
+	m := initialModel(config.Defaults(), "/tmp/c.json", "/bin/ressy-clips")
+	m.idx = fieldNoDamage
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if !m.cfg.NoDamage {
+		t.Fatal("fieldNoDamage debía activarse")
+	}
+}

@@ -27,6 +27,7 @@ var ErrCaptureDied = errors.New("proceso de captura terminado")
 // Config reúne las rutas de binarios y los parámetros de captura.
 type Config struct {
 	RecorderBin    string // wf-recorder (wlr-screencopy) o ruta absoluta
+	NoDamage       bool   // wf-recorder --no-damage (frames continuos, más CPU en reposo)
 	FFmpegBin      string
 	FFProbeBin     string
 	Output         string // salida de niri (p. ej. DP-2); vacío = la de wf-recorder por defecto
@@ -111,6 +112,9 @@ func (m *Manager) recorderArgs() []string {
 		"-p", "preset=p1", "-p", fmt.Sprintf("gop=%d", gop),
 		"-p", fmt.Sprintf("bitrate=%d", m.cfg.BitrateBps),
 		"-m", "matroska", "-f", "pipe:1"}
+	if m.cfg.NoDamage {
+		args = append([]string{"--no-damage"}, args...)
+	}
 	if m.cfg.Output != "" {
 		args = append([]string{"-o", m.cfg.Output}, args...)
 	}

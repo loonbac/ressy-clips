@@ -36,6 +36,7 @@ type Config struct {
 	WhisperLang        string `json:"whisper_lang"`
 	NoVoice            bool   `json:"no_voice"`
 	NoFeedback         bool   `json:"no_feedback"`
+	NoDamage           bool   `json:"no_damage"`    // captura continua (wf-recorder --no-damage)
 	SoundVolume        int    `json:"sound_volume"` // 0-100, volumen del sonido de clip
 }
 

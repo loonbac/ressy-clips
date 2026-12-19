@@ -33,3 +33,22 @@ func TestRemoveEmptySegments(t *testing.T) {
 		t.Fatalf("archivo ajeno borrado por error: %v", err)
 	}
 }
+
+func TestRecorderArgsNoDamage(t *testing.T) {
+	m := NewManager(Config{NoDamage: true, Framerate: 60})
+	found := false
+	for _, a := range m.recorderArgs() {
+		if a == "--no-damage" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("sin --no-damage: %v", m.recorderArgs())
+	}
+	m2 := NewManager(Config{Framerate: 60})
+	for _, a := range m2.recorderArgs() {
+		if a == "--no-damage" {
+			t.Fatal("sin NoDamage no debe aparecer --no-damage")
+		}
+	}
+}
