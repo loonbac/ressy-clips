@@ -171,6 +171,14 @@ def score_audio(model, audio: np.ndarray, sr: int = 16000, frame_ms: int = 80,
                 model.prediction_buffer[k].clear()
         except Exception:
             pass
+    verifier_source = None
+    if verifier is not None:
+        if hasattr(model, "get_features"):
+            verifier_source = "get_features"
+        elif hasattr(model, "feature_buffer"):
+            verifier_source = "feature_buffer"
+        else:
+            raise RuntimeError("verifier requested but model exposes no verifier feature source")
     key = model_key
     for fr in frames:
         # openWakeWord expects int16 16k frame of 80ms (1280 samples) typically
@@ -183,30 +191,29 @@ def score_audio(model, audio: np.ndarray, sr: int = 16000, frame_ms: int = 80,
         if score > base_max:
             base_max = score
         if verifier is not None:
-            try:
-                # verifier expects features; easiest is to use model's feature buffer
-                # but API varies. Try common patterns.
-                v = None
-                if hasattr(model, "get_features"):
-                    feats = model.get_features()
-                    v = float(verifier.predict_proba(feats.reshape(1, -1))[0][1])
-                elif hasattr(model, "feature_buffer") and key in model.feature_buffer:
-                    feats = np.array(model.feature_buffer[key][-1]).reshape(1, -1)
-                    v = float(verifier.predict_proba(feats)[0][1])
-                if v is not None:
-                    ver_max = v if ver_max is None else max(ver_max, v)
-            except Exception:
-                pass
+            # No se tragan excepciones: un verificador roto debe fallar la medición.
+            if verifier_source == "get_features":
+                feats = model.get_features()
+                v = float(verifier.predict_proba(feats.reshape(1, -1))[0][1])
+            else:
+                if key not in model.feature_buffer:
+                    raise RuntimeError(f"verifier feature buffer missing key {key!r}")
+                feats = np.array(model.feature_buffer[key][-1]).reshape(1, -1)
+                v = float(verifier.predict_proba(feats)[0][1])
+            ver_max = v if ver_max is None else max(ver_max, v)
+    if verifier is not None and ver_max is None:
+        raise RuntimeError("verifier produced no scores")
     return base_max, ver_max, len(frames)
 
 
 def run_eval(args) -> List[CaseResult]:
-    import pickle
+    if args.verifier:
+        # Los .pkl de verificador custom son artefactos pickle: cargarlos ejecuta
+        # código del archivo. Este prototipo no deserializa artefactos externos;
+        # si se entrena un verificador, evalúalo en la misma corrida que lo crea.
+        raise SystemExit("--verifier: pickle artifacts are not loaded by this prototype (unsafe deserialization); omit --verifier or train/evaluate in one process")
     model = load_model(args.model, args.verifier)
     verifier = None
-    if args.verifier and os.path.exists(args.verifier):
-        with open(args.verifier, "rb") as f:
-            verifier = pickle.load(f)
     user, sr_u = read_wav(args.user_wav)
     hum, sr_h = read_wav(args.hum_wav)
     throat, sr_t = read_wav(args.throat_wav)
@@ -232,7 +239,7 @@ def run_eval(args) -> List[CaseResult]:
 
     results: List[CaseResult] = []
     for name, kind, audio, sr in cases:
-        base_max, ver_max, nframes = score_audio(model, audio, sr, verifier=verifier)
+        base_max, ver_max, nframes = score_audio(model, audio, sr, frame_ms=args.frame_ms, verifier=verifier)
         combined = None
         if ver_max is not None:
             # combined: require both signals; simple product as conservative combo
@@ -257,7 +264,7 @@ def run_latency(args) -> None:
     else:
         reps = int(np.ceil(target / max(1, len(mix))))
         mix = np.tile(mix, reps)[:target]
-    frames = frame_audio(mix, frame_ms=80, sr=16000)
+    frames = frame_audio(mix, frame_ms=args.frame_ms, sr=16000)
     # reset
     if hasattr(model, "reset"):
         try: model.reset()
@@ -268,7 +275,7 @@ def run_latency(args) -> None:
         model.predict(pcm)
     dt = time.perf_counter() - t0
     audio_s = len(mix) / 16000
-    print(f"latency: audio={audio_s:.2f}s compute={dt:.3f}s ratio={audio_s/dt:.2f}x realtime frames={len(frames)} frame_ms=80")
+    print(f"latency: audio={audio_s:.2f}s compute={dt:.3f}s ratio={audio_s/dt:.2f}x realtime frames={len(frames)} frame_ms={args.frame_ms}")
     if args.model and os.path.exists(args.model):
         print(f"model_size_bytes={os.path.getsize(args.model)}")
     if args.verifier and os.path.exists(args.verifier):
@@ -327,6 +334,8 @@ def main():
     ap.add_argument("--latency", action="store_true")
     ap.add_argument("--frame-ms", type=int, default=80)
     args = ap.parse_args()
+    if args.frame_ms != 80:
+        raise SystemExit("--frame-ms must be 80: openWakeWord streaming API expects 80 ms frames (1280 samples)")
 
     os.makedirs(args.work_dir, exist_ok=True)
     print("work_dir=", args.work_dir)
