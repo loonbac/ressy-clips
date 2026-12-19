@@ -112,6 +112,12 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 					log.Printf("descartado: sin estructura de voz (ruido/carraspera)")
 					return
 				}
+				if !hasSyllableStructure(samples) {
+					// Una sola ráfaga (carraspera con algo de voicing, golpe,
+					// aplauso): una orden hablada tiene varios núcleos silábicos.
+					log.Printf("descartado: sin estructura silábica (sonido impulsivo)")
+					return
+				}
 				normalizeUtterance(samples) // nivel parejo lejos/cerca del micrófono, sin recortar
 				text, err := tr.Transcribe(ctx, samples, DefaultSampleRate)
 				if err != nil {

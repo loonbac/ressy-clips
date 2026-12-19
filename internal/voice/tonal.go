@@ -86,3 +86,56 @@ func hasVoicedStructure(samples []int16) bool {
 	}
 	return voiced >= minVoiced && active > 0 && float64(voiced)/float64(active) >= minFraction
 }
+
+// syllableNuclei cuenta los picos de energía separados por >80 ms en la
+// envolvente (RMS suavizado de 3 frames). Una orden hablada tiene varios
+// núcleos silábicos (medido: 4-8 en frases reales de este micrófono); los
+// sonidos impulsivos de una sola ráfaga (carraspera, tos, golpe, aplauso)
+// tienen exactamente 1. El tarareo tiene muchos, pero ya lo frena el gate tonal.
+func syllableNuclei(samples []int16) int {
+	const frameSize = FrameSamples
+	var rms []float64
+	for i := 0; i+frameSize <= len(samples); i += frameSize {
+		frame := samples[i : i+frameSize]
+		var sq float64
+		for _, s := range frame {
+			v := float64(s) / 32768.0
+			sq += v * v
+		}
+		rms = append(rms, math.Sqrt(sq/float64(len(frame))))
+	}
+	smooth := make([]float64, len(rms))
+	for i := range rms {
+		lo, hi := i-1, i+1
+		if lo < 0 {
+			lo = 0
+		}
+		if hi >= len(rms) {
+			hi = len(rms) - 1
+		}
+		smooth[i] = (rms[lo] + rms[i] + rms[hi]) / float64(hi-lo+1)
+	}
+	// Umbral relativo al pico del propio enunciado: la voz lejana (todo el
+	// enunciado bajo) conserva sus núcleos; un umbral absoluto la descartaría.
+	peakMax := 0.0
+	for _, v := range smooth {
+		if v > peakMax {
+			peakMax = v
+		}
+	}
+	threshold := math.Max(0.0015, 0.15*peakMax)
+	peaks, last := 0, -100
+	for i := 1; i+1 < len(smooth); i++ {
+		if smooth[i] > threshold && smooth[i] >= smooth[i-1] && smooth[i] >= smooth[i+1] && i-last > 4 {
+			peaks++
+			last = i
+		}
+	}
+	return peaks
+}
+
+// hasSyllableStructure exige >=3 núcleos silábicos: por debajo de eso el
+// enunciado es una ráfaga única (carraspera, tos, golpe), no una orden hablada.
+func hasSyllableStructure(samples []int16) bool {
+	return syllableNuclei(samples) >= 3
+}

@@ -75,6 +75,7 @@ func main() {
 	whisperModel := flag.String("whisper-model", cfg.WhisperModel, "modelo GGML para whisper (vacío = ruta por defecto, se descarga si falta)")
 	noVoice := flag.Bool("no-voice", cfg.NoVoice, "no abrir el micrófono")
 	noFeedback := flag.Bool("no-feedback", cfg.NoFeedback, "sin notificación ni tono al detectar/guardar clips")
+	soundVolume := flag.Int("sound-volume", cfg.SoundVolume, "volumen del sonido de clip (0-100)")
 	noCapture := flag.Bool("no-capture", false, "no grabar pantalla (solo voz; para pruebas)")
 	smokeClip := flag.Int("smoke-clip-seconds", 0, "si >0: extrae un clip de esa duración al cubrirla y sale (prueba de captura)")
 	flag.Parse()
@@ -132,7 +133,7 @@ func main() {
 		go func() {
 			actx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			if err := feedback.Announce(actx, *ffmpegBin, kind, title, body); err != nil {
+			if err := feedback.Announce(actx, *ffmpegBin, kind, title, body, *soundVolume); err != nil {
 				log.Printf("feedback (%s): %v", title, err)
 			}
 		}()

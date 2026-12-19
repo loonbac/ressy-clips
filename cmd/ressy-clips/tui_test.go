@@ -72,3 +72,21 @@ func TestTUIAdjustRetentionAndToggle(t *testing.T) {
 		t.Fatal("fieldVoice debía desactivar la voz")
 	}
 }
+
+func TestTUIAdjustVolume(t *testing.T) {
+	m := initialModel(config.Defaults(), "/tmp/c.json", "/bin/ressy-clips")
+	if m.cfg.SoundVolume != 80 {
+		t.Fatalf("volumen por defecto = %d, quiero 80", m.cfg.SoundVolume)
+	}
+	m.idx = fieldVolume
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if m.cfg.SoundVolume != 85 {
+		t.Fatalf("volumen tras Right = %d, quiero 85", m.cfg.SoundVolume)
+	}
+	for i := 0; i < 20; i++ {
+		m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	}
+	if m.cfg.SoundVolume != 100 {
+		t.Fatalf("volumen sin tope: %d", m.cfg.SoundVolume)
+	}
+}

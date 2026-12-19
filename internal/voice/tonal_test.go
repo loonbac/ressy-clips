@@ -44,3 +44,38 @@ func TestHasVoicedStructure(t *testing.T) {
 		t.Fatal("el silencio no debe pasar el gate")
 	}
 }
+
+func TestSyllableNucleiGate(t *testing.T) {
+	rng := rand.New(rand.NewSource(9))
+	// Una sola ráfaga de ruido (carraspera sintética): 1 núcleo.
+	var burst []int16
+	for i := 0; i < 18; i++ {
+		frame := speechLikeFrame(rng, false)
+		scale := math.Exp(-float64(i) / 6)
+		for j := range frame {
+			frame[j] = int16(float64(frame[j]) * scale)
+		}
+		burst = append(burst, frame...)
+	}
+	for i := 0; i < 50; i++ {
+		burst = append(burst, constFrame(0)...)
+	}
+	if n := syllableNuclei(burst); n >= 3 {
+		t.Fatalf("ráfaga única: %d núcleos, quiero <3", n)
+	}
+	// pseudo-voz: varios núcleos silábicos.
+	var speech []int16
+	for i := 0; i < 90; i++ {
+		speech = append(speech, speechLikeFrame(rng, i%9 < 6)...)
+	}
+	if n := syllableNuclei(speech); n < 3 {
+		t.Fatalf("voz: %d núcleos, quiero >=3", n)
+	}
+	quiet := append([]int16(nil), speech...)
+	for i := range quiet {
+		quiet[i] = int16(float64(quiet[i]) * 0.12)
+	}
+	if n := syllableNuclei(quiet); n < 3 {
+		t.Fatalf("voz baja: %d núcleos, quiero >=3", n)
+	}
+}
