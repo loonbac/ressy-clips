@@ -279,14 +279,15 @@ func TestVideoArgsNoPulse(t *testing.T) {
 	}
 }
 
+// Sin pistas configuradas se conserva la pista única mezclada (monitor+micro).
 func TestAudioArgsPulseAmixPCM(t *testing.T) {
 	m := NewManager(Config{SegmentSeconds: 2, MonitorSource: "mon", MicSource: "mic"})
-	args := m.audioArgs("/tmp/seg-audio-%05d.mka")
+	args := m.audioArgs("/tmp/run")
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"-f pulse -i mon", "-f pulse -i mic",
 		"amix=inputs=2:weights=1 1:normalize=0", "-c:a pcm_s16le",
-		"-f segment", "-segment_time 2", "-reset_timestamps 1", "seg-audio-%05d.mka",
+		"-f segment", "-segment_time 2", "-reset_timestamps 1", "/tmp/run/seg-audio-%05d.mka",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("args de audio sin %q: %s", want, joined)
@@ -297,6 +298,68 @@ func TestAudioArgsPulseAmixPCM(t *testing.T) {
 	}
 	if strings.Contains(joined, "-c:v") || strings.Contains(joined, "pipe:0") {
 		t.Fatalf("args de audio no deben incluir video: %s", joined)
+	}
+}
+
+// Con pistas declaradas, un solo ffmpeg levanta una entrada pulse y una salida
+// segmentada por pista (seg-audio-<name>-%05d.mka), sin amix.
+func TestAudioArgsPerTrackSegments(t *testing.T) {
+	m := NewManager(Config{
+		SegmentSeconds: 2,
+		AudioTracks: []AudioTrackConfig{
+			{Name: "escritorio", Source: "ressy_escritorio.monitor"},
+			{Name: "micro", Source: "mic"},
+			{Name: "discord", Source: "ressy_discord.monitor"},
+		},
+	})
+	args := m.audioArgs("/tmp/run")
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"-f pulse -i ressy_escritorio.monitor",
+		"-f pulse -i mic",
+		"-f pulse -i ressy_discord.monitor",
+		"-map 0:a", "-map 1:a", "-map 2:a",
+		"/tmp/run/seg-audio-escritorio-%05d.mka",
+		"/tmp/run/seg-audio-micro-%05d.mka",
+		"/tmp/run/seg-audio-discord-%05d.mka",
+		"-c:a pcm_s16le", "-f segment", "-segment_time 2", "-reset_timestamps 1",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("args por pista sin %q: %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "amix") {
+		t.Fatalf("con pistas separadas no debe haber amix: %s", joined)
+	}
+	if strings.Contains(joined, "aac") {
+		t.Fatalf("audio no debe usar aac: %s", joined)
+	}
+}
+
+// parseSegmentEntry reconoce el formato legacy y el de pista.
+func TestParseSegmentEntryTracks(t *testing.T) {
+	cases := []struct {
+		name      string
+		wantAudio bool
+		wantTrack string
+		wantIdx   int
+		wantOK    bool
+	}{
+		{"seg-00042.mkv", false, "", 42, true},
+		{"seg-audio-00007.mka", true, "", 7, true},
+		{"seg-audio-escritorio-00003.mka", true, "escritorio", 3, true},
+		{"seg-audio-micro-00012.mka", true, "micro", 12, true},
+		{"seg-audio-discord-00000.mka", true, "discord", 0, true},
+		{"seg-audio-escritorio.mka", false, "", 0, false},
+		{"seg-audio-escritorio-x.mka", false, "", 0, false},
+		{"otro.txt", false, "", 0, false},
+	}
+	for _, c := range cases {
+		audio, track, idx, ok := parseSegmentEntry(c.name)
+		if audio != c.wantAudio || track != c.wantTrack || idx != c.wantIdx || ok != c.wantOK {
+			t.Errorf("parseSegmentEntry(%q) = (%v,%q,%d,%v), quiero (%v,%q,%d,%v)",
+				c.name, audio, track, idx, ok, c.wantAudio, c.wantTrack, c.wantIdx, c.wantOK)
+		}
 	}
 }
 
