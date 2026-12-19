@@ -12,11 +12,11 @@ import (
 )
 
 var (
-	ErrNoWake              = errors.New("sin nombre de activación")
-	ErrNoIntent            = errors.New("sin intención de clip")
-	ErrDurationOutOfRange  = errors.New("duración fuera de rango")
-	ErrUnparsedDuration    = errors.New("duración mencionada pero no interpretable")
-	ErrEmptyTranscript     = errors.New("transcripción vacía")
+	ErrNoWake             = errors.New("sin nombre de activación")
+	ErrNoIntent           = errors.New("sin intención de clip")
+	ErrDurationOutOfRange = errors.New("duración fuera de rango")
+	ErrUnparsedDuration   = errors.New("duración mencionada pero no interpretable")
+	ErrEmptyTranscript    = errors.New("transcripción vacía")
 )
 
 // Command es una orden de clip ya interpretada.
@@ -71,6 +71,48 @@ func normalize(text string) string {
 		}
 	}
 	return b.String()
+}
+
+// NormalizeTokens normaliza una transcripción (minúsculas, sin tildes ni
+// puntuación, espacios colapsados) y la divide en tokens.
+func NormalizeTokens(text string) []string {
+	return strings.Fields(normalize(text))
+}
+
+// IsStrictWakeToken dice si token es «ressy» o una variante a distancia
+// Damerau-Levenshtein <=2. La ruta rápida de voz la usa como confirmación
+// textual estricta del nombre en el texto primario.
+func IsStrictWakeToken(token string) bool {
+	return damerauLevenshtein(token, "ressy") <= 2
+}
+
+func damerauLevenshtein(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	la, lb := len(ra), len(rb)
+	d := make([][]int, la+1)
+	for i := range d {
+		d[i] = make([]int, lb+1)
+		d[i][0] = i
+	}
+	for j := 0; j <= lb; j++ {
+		d[0][j] = j
+	}
+	for i := 1; i <= la; i++ {
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			v := min3(d[i-1][j]+1, d[i][j-1]+1, d[i-1][j-1]+cost)
+			if i > 1 && j > 1 && ra[i-1] == rb[j-2] && ra[i-2] == rb[j-1] {
+				if t := d[i-2][j-2] + 1; t < v {
+					v = t
+				}
+			}
+			d[i][j] = v
+		}
+	}
+	return d[la][lb]
 }
 
 func hasIntent(tokens []string) bool {
@@ -193,7 +235,7 @@ func Parse(transcript string, def, max time.Duration) (Command, error) {
 	if def <= 0 {
 		def = 30 * time.Second
 	}
-	tokens := strings.Fields(normalize(transcript))
+	tokens := NormalizeTokens(transcript)
 	wake := false
 	for _, t := range tokens {
 		if isWakeToken(t) {

@@ -6,6 +6,35 @@ import (
 	"time"
 )
 
+func TestStrictWakeToken(t *testing.T) {
+	cases := map[string]bool{
+		"ressy": true,
+		"resy":  true,
+		"resi":  true,
+		"reci":  false,
+		"presi": false,
+		"si":    false,
+	}
+	for token, want := range cases {
+		if got := IsStrictWakeToken(token); got != want {
+			t.Errorf("IsStrictWakeToken(%q) = %v, quiero %v", token, got, want)
+		}
+	}
+}
+
+func TestNormalizeTokens(t *testing.T) {
+	got := NormalizeTokens("  ¡Ressy,  clipea ESTO! ")
+	want := []string{"ressy", "clipea", "esto"}
+	if len(got) != len(want) {
+		t.Fatalf("NormalizeTokens = %q, quiero %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("NormalizeTokens = %q, quiero %q", got, want)
+		}
+	}
+}
+
 func TestParse(t *testing.T) {
 	def := 30 * time.Second
 	max := 5 * time.Minute
