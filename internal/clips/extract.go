@@ -11,14 +11,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
 
 var (
-	ErrBeforeRetention = errors.New("la ventana pedida precede a lo retenido en disco")
-	ErrNoSegments      = errors.New("no hay segmentos para la ventana pedida")
+	ErrBeforeRetention  = errors.New("la ventana pedida precede a lo retenido en disco")
+	ErrNoSegments       = errors.New("no hay segmentos para la ventana pedida")
 	ErrInvalidDuration  = errors.New("duración de clip no válida")
 	ErrWindowNotCovered = errors.New("los segmentos no cubren toda la ventana pedida")
 )
@@ -100,11 +99,15 @@ func Extract(ctx context.Context, ffmpegBin string, segments []SegmentRef, end t
 	tmpFile.Close()
 	defer os.Remove(tmpPath)
 
-	offset := windowStart.Sub(chosen[0].Start).Seconds()
+	// Sin -ss ni -t: con -ss de salida el video conservaba el pts del primer
+	// keyframe (empieza en 3,514 s) mientras el audio se rebaseaba a 0 (inicio
+	// congelado y A/V desincronizado); con -ss de entrada el corte arranca en
+	// el keyframe previo y puede perder el final. Concatenando los segmentos
+	// completos que cubren la ventana, ambas pistas nacen alineadas (medido:
+	// video=0,000 audio=0,020) y la ventana queda entera contenida, redondeada
+	// a límites de segmento (<=1 segmento extra por lado; 2 s por defecto).
 	args := []string{"-hide_banner", "-loglevel", "error", "-y",
 		"-f", "concat", "-safe", "0", "-i", listFile.Name(),
-		"-ss", strconv.FormatFloat(offset, 'f', 3, 64),
-		"-t", strconv.FormatFloat(duration.Seconds(), 'f', 3, 64),
 		"-c", "copy", "-movflags", "+faststart", tmpPath}
 	out, err := exec.CommandContext(ctx, ffmpegBin, args...).CombinedOutput()
 	if err != nil {
