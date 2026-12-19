@@ -112,6 +112,74 @@ func TestPruneRemovesOrphanAudioOlderThanRetention(t *testing.T) {
 	}
 }
 
+// Prune conserva el audio de borde que también solapa con un video retenido,
+// incluso si su mtime es más viejo que el corte de retención; el audio
+// referenciado solo por segmentos podados sí se borra.
+func TestPruneKeepsAudioSharedWithRetainedSegment(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	start := now.Add(-10 * time.Minute)
+	m := NewManager(Config{SegmentsDir: dir, Retention: 5 * time.Minute})
+	m.runDir = dir
+	m.start = start
+	m.stopped = true
+	videos := []string{
+		filepath.Join(dir, "seg-00000.mkv"),
+		filepath.Join(dir, "seg-00001.mkv"),
+		filepath.Join(dir, "seg-00002.mkv"),
+	}
+	for _, v := range videos {
+		os.WriteFile(v, []byte("v"), 0o644)
+		m.durations[v] = 2 * time.Minute
+	}
+	audio0 := filepath.Join(dir, "seg-audio-00000.mka")
+	audio1 := filepath.Join(dir, "seg-audio-00001.mka")
+	os.WriteFile(audio0, []byte("a"), 0o644)
+	os.WriteFile(audio1, []byte("a"), 0o644)
+	old0 := start.Add(3 * time.Minute) // inicio t-10m, fin t-7m
+	old1 := now.Add(-10 * time.Minute)
+	os.Chtimes(audio0, old0, old0)
+	os.Chtimes(audio1, old1, old1)
+	m.durations[audio0] = 3 * time.Minute // [t-10m, t-7m]
+	m.durations[audio1] = 3 * time.Minute // [t-7m, t-4m]
+	if err := m.Prune(context.Background()); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if _, err := os.Stat(videos[0]); !os.IsNotExist(err) {
+		t.Fatalf("video 0 debía podarse, stat err = %v", err)
+	}
+	if _, err := os.Stat(audio0); !os.IsNotExist(err) {
+		t.Fatalf("audio solo del segmento podado debía borrarse, stat err = %v", err)
+	}
+	if _, err := os.Stat(audio1); err != nil {
+		t.Fatalf("audio compartido con el segmento retenido borrado por error: %v", err)
+	}
+	if _, err := os.Stat(videos[2]); err != nil {
+		t.Fatalf("video retenido borrado por error: %v", err)
+	}
+}
+
+// audioTimeline corta la línea en un segmento de audio no sondeable para que
+// la cobertura no pase por encima de un hueco.
+func TestAudioTimelineTruncatesOnProbeFailure(t *testing.T) {
+	dir := t.TempDir()
+	a0 := filepath.Join(dir, "seg-audio-00000.mka")
+	a2 := filepath.Join(dir, "seg-audio-00002.mka")
+	os.WriteFile(a0, []byte("a"), 0o644)
+	os.WriteFile(a2, []byte("a"), 0o644)
+	m := NewManager(Config{SegmentsDir: dir, FFProbeBin: "ffprobe-inexistente-rc-capfix"})
+	m.durations[a0] = 2 * time.Second
+	m.durations[a2] = 2 * time.Second
+	got := m.audioTimeline(context.Background(), map[int]string{
+		0: a0,
+		1: filepath.Join(dir, "seg-audio-00001.mka"),
+		2: a2,
+	}, false)
+	if len(got) != 1 || got[0].Path != a0 {
+		t.Fatalf("timeline = %v, quiero solo %s (truncada en el hueco)", got, a0)
+	}
+}
+
 func TestRecorderArgsAlwaysContinuous(t *testing.T) {
 	m := NewManager(Config{Framerate: 60})
 	found := false

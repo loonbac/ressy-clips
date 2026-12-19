@@ -181,7 +181,7 @@ func Extract(ctx context.Context, ffmpegBin string, segments []SegmentRef, end t
 		args = append(args, "-map", "0:v", "-map", "1:a", "-c", "copy",
 			"-movflags", "+faststart", tmpPath)
 	} else {
-		args = append(args, "-map", "0:v", "-c", "copy",
+		args = append(args, "-c", "copy",
 			"-movflags", "+faststart", tmpPath)
 	}
 	out, err := exec.CommandContext(ctx, ffmpegBin, args...).CombinedOutput()

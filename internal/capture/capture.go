@@ -274,6 +274,11 @@ func (m *Manager) Stop() {
 			<-m.wfDone
 		}
 	}
+	if m.ffAudio != nil && m.ffAudio.Process != nil && m.ffAudioDone != nil {
+		if err := m.ffAudio.Process.Signal(os.Interrupt); err != nil {
+			log.Printf("señal a ffmpeg segmentador de audio: %v", err)
+		}
+	}
 	for _, proc := range []struct {
 		cmd  *exec.Cmd
 		done chan struct{}
@@ -482,7 +487,7 @@ func (m *Manager) audioTimeline(ctx context.Context, audioPaths map[int]string, 
 			var err error
 			d, err = m.probeDuration(ctx, path)
 			if err != nil {
-				continue
+				break // hueco en la línea de audio: no encadenar lo que sigue
 			}
 			m.mu.Lock()
 			m.durations[path] = d
@@ -520,6 +525,14 @@ func (m *Manager) Prune(ctx context.Context) error {
 		return err
 	}
 	cutoff := time.Now().Add(-m.cfg.Retention)
+	keepAudio := map[string]bool{}
+	for _, s := range segs {
+		if s.End().After(cutoff) {
+			for _, audioPath := range s.AudioPaths {
+				keepAudio[audioPath] = true
+			}
+		}
+	}
 	for _, s := range segs {
 		if !s.End().After(cutoff) {
 			if err := os.Remove(s.Path); err == nil {
@@ -527,6 +540,9 @@ func (m *Manager) Prune(ctx context.Context) error {
 				// siguientes se situarían demasiado pronto en la línea de tiempo.
 				log.Printf("segmento podado %s", filepath.Base(s.Path))
 				for _, audioPath := range s.AudioPaths {
+					if keepAudio[audioPath] {
+						continue
+					}
 					if err := os.Remove(audioPath); err == nil {
 						log.Printf("segmento de audio podado %s", filepath.Base(audioPath))
 					}
@@ -545,6 +561,9 @@ func (m *Manager) Prune(ctx context.Context) error {
 				continue
 			}
 			path := filepath.Join(m.runDir, e.Name())
+			if keepAudio[path] {
+				continue
+			}
 			if err := os.Remove(path); err == nil {
 				log.Printf("segmento de audio podado %s", filepath.Base(path))
 			}

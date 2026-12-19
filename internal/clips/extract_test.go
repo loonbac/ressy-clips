@@ -247,6 +247,55 @@ func TestExtractLegacyNoAudioSucceeds(t *testing.T) {
 	}
 }
 
+// Legacy con audio embebido en el mismo mkv (sin AudioPaths ni
+// AudioExpected): el remux debe conservar la pista de audio del archivo.
+func TestExtractLegacyEmbeddedAudioPreserved(t *testing.T) {
+	ff := ffmpegPath(t)
+	tmp := t.TempDir()
+	cmd := exec.Command(ff, "-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=4",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+		"-map", "0:v", "-map", "1:a",
+		"-c:v", "libx264", "-preset", "ultrafast", "-g", "30",
+		"-c:a", "aac", "-b:a", "128k", "-shortest",
+		"-f", "segment", "-segment_time", "2", "-reset_timestamps", "1",
+		filepath.Join(tmp, "seg-%05d.mkv"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generar segmentos con audio embebido: %v: %s", err, out)
+	}
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe no disponible")
+	}
+	start := time.Now().Add(-time.Minute)
+	var segs []SegmentRef
+	for i := 0; i < 10; i++ {
+		path := filepath.Join(tmp, fmt.Sprintf("seg-%05d.mkv", i))
+		if _, statErr := os.Stat(path); statErr != nil {
+			continue
+		}
+		d := time.Duration(probeSeconds(t, ffprobe, path) * float64(time.Second))
+		segs = append(segs, SegmentRef{Path: path, Start: start, Duration: d})
+		start = start.Add(d)
+	}
+	if len(segs) == 0 {
+		t.Fatal("sin segmentos de prueba")
+	}
+	out := filepath.Join(tmp, "clip.mp4")
+	if err := Extract(context.Background(), ff, segs, segs[len(segs)-1].End(), 2*time.Second, out); err != nil {
+		t.Fatalf("Extract legacy con audio embebido: %v", err)
+	}
+	streams, err := exec.Command(ffprobe, "-v", "error", "-show_entries", "stream=codec_type",
+		"-of", "csv=p=0", out).Output()
+	if err != nil {
+		t.Fatalf("ffprobe streams: %v", err)
+	}
+	got := string(streams)
+	if !strings.Contains(got, "audio") || !strings.Contains(got, "video") {
+		t.Fatalf("el clip legacy debía conservar audio y video, streams = %q", got)
+	}
+}
+
 func TestExtractAlignsStreamStarts(t *testing.T) {
 	ff := ffmpegPath(t)
 	tmp := t.TempDir()
