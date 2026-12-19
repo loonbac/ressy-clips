@@ -1,5 +1,5 @@
-// Package feedback avisa al usuario sin UI: notificación de escritorio y tono
-// corto al detectar la orden y al terminar el clip.
+// Package feedback avisa al usuario sin UI: notificación de escritorio y un
+// único tono corto al detectar la orden.
 package feedback
 
 import (
@@ -35,12 +35,10 @@ func Notify(ctx context.Context, title, body string) error {
 	return nil
 }
 
-// Un solo WAV para todo el proceso detección→clip guardado: detectar y tener
-// éxito son el mismo proceso y se anuncia una sola vez, al completar. Sintetizado
-// con parciales y decaimiento largo con margen final (fundido a cero + cola),
-// para que no se corte en seco. Incrustado para que el binario sea autónomo.
-// Detection solo muestra notificación (aviso inmediato sin sonido) y Error no
-// suena: solo notificación.
+// Un solo WAV incrustado (parciales con decaimiento largo, margen final fundido
+// a cero + cola) para que el binario sea autónomo. El sonido suena una sola vez,
+// al detectar la orden; notificaciones: Detection (con sonido), Success
+// (silencioso), Error (silencioso).
 //
 //go:embed sounds/clip.wav icon.png
 var soundsFS embed.FS
@@ -73,7 +71,7 @@ func iconPath() string {
 }
 
 func beepFile(kind Kind) (string, bool) {
-	if kind == Success {
+	if kind == Detection {
 		return "sounds/clip.wav", true
 	}
 	return "", false
@@ -96,7 +94,7 @@ func playArgs(volume int) []string {
 }
 
 var clipPathCache = sync.OnceValues(func() (string, error) {
-	data, err := soundData(Success)
+	data, err := soundData(Detection)
 	if err != nil {
 		return "", err
 	}
@@ -119,7 +117,7 @@ var clipPathCache = sync.OnceValues(func() (string, error) {
 	return path, nil
 })
 
-// Beep reproduce el único WAV del proceso (solo en Success). Prefiere pw-play
+// Beep reproduce el único WAV del proceso (solo en Detection). Prefiere pw-play
 // (PipeWire directo: en el servicio de usuario no depende del servidor Pulse
 // ni de su variable de entorno) y cae a ffmpeg por stdin si no está.
 func Beep(ctx context.Context, ffmpegBin string, kind Kind, volume int) error {

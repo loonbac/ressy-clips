@@ -135,6 +135,16 @@ type Manager struct {
 	mu        sync.Mutex
 	durations map[string]time.Duration
 	byIndex   map[int]time.Duration
+
+	// nowFn permite fijar el reloj en pruebas; nil usa time.Now.
+	nowFn func() time.Time
+}
+
+func (m *Manager) now() time.Time {
+	if m.nowFn != nil {
+		return m.nowFn()
+	}
+	return time.Now()
 }
 
 // NewManager crea un gestor; Start levanta los procesos.
@@ -476,8 +486,17 @@ func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 
 // audioTimeline sitúa los archivos de audio en la línea de tiempo a partir del
 // mtime del primero (≈ cierre ≈ inicio+duración) y la duración acumulada.
-// Devuelve los segmentos con duración conocida, en orden de índice. Si el
-// último está aún abierto (running) se omite, igual que sucede con el video.
+// Devuelve los segmentos con duración conocida, en orden de índice. El último
+// segmento, si la captura sigue corriendo, está aún abierto: se incluye con una
+// duración estimada para que la cobertura alcance el presente (la extracción
+// ocurre en "now").
+//
+// Regla de duración del último segmento abierto (running): se usa
+// max(duración sondeada, now-start). La duración sondeada de un archivo en
+// crecimiento puede quedarse atrás del tiempo real transcurrido; la cota
+// relevante para la cobertura es el tiempo real (now-start). Si el sondeo
+// falla, se usa solo la estimación (now-start). Para segmentos no últimos, un
+// fallo de sondeo trunca la línea de tiempo (no se encadena sobre un hueco).
 func (m *Manager) audioTimeline(ctx context.Context, audioPaths map[int]string, running bool) []audioSegInfo {
 	idxs := make([]int, 0, len(audioPaths))
 	maxIdx := -1
@@ -492,12 +511,11 @@ func (m *Manager) audioTimeline(ctx context.Context, audioPaths map[int]string, 
 		path     string
 		mtime    time.Time
 		duration time.Duration
+		open     bool // último segmento aún abierto mientras corre la captura
 	}
 	var files []audioFile
 	for _, idx := range idxs {
-		if running && idx == maxIdx {
-			continue // aún abierto
-		}
+		isLastRunning := running && idx == maxIdx
 		path := audioPaths[idx]
 		m.mu.Lock()
 		d, cached := m.durations[path]
@@ -506,6 +524,16 @@ func (m *Manager) audioTimeline(ctx context.Context, audioPaths map[int]string, 
 			var err error
 			d, err = m.probeDuration(ctx, path)
 			if err != nil {
+				if isLastRunning {
+					// El último (abierto) puede no ser sondeable todavía; se
+					// incluye igual más abajo con duración estimada (now-start).
+					info, statErr := os.Stat(path)
+					if statErr != nil {
+						break
+					}
+					files = append(files, audioFile{path: path, mtime: info.ModTime(), open: true})
+					continue
+				}
 				break // hueco en la línea de audio: no encadenar lo que sigue
 			}
 			m.mu.Lock()
@@ -514,9 +542,13 @@ func (m *Manager) audioTimeline(ctx context.Context, audioPaths map[int]string, 
 		}
 		info, err := os.Stat(path)
 		if err != nil {
+			if isLastRunning {
+				// Sin stat no se puede anclar; omitir.
+				break
+			}
 			continue
 		}
-		files = append(files, audioFile{path: path, mtime: info.ModTime(), duration: d})
+		files = append(files, audioFile{path: path, mtime: info.ModTime(), duration: d, open: isLastRunning})
 	}
 	if len(files) == 0 {
 		return nil
@@ -525,9 +557,24 @@ func (m *Manager) audioTimeline(ctx context.Context, audioPaths map[int]string, 
 	// por duración acumulada del anterior para no arrastrar el error de mtime
 	// de cada segmento.
 	start := files[0].mtime.Add(-files[0].duration)
+	if files[0].open && files[0].duration <= 0 {
+		// Primer y único segmento, abierto y sin duración sondeada: anclar en
+		// mtime como aproximación; la duración estimada lo extenderá hasta now.
+		start = files[0].mtime
+	}
 	out := make([]audioSegInfo, 0, len(files))
 	for _, f := range files {
-		end := start.Add(f.duration)
+		dur := f.duration
+		if f.open {
+			estimated := m.now().Sub(start)
+			if estimated < 0 {
+				estimated = 0
+			}
+			if dur < estimated {
+				dur = estimated
+			}
+		}
+		end := start.Add(dur)
 		out = append(out, audioSegInfo{Path: f.path, Start: start, End: end})
 		start = end
 	}
