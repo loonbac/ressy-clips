@@ -281,6 +281,43 @@ func TestRunAcceptsSpeechLikeAudio(t *testing.T) {
 	}
 }
 
+type confirmFake struct{ primary, neutral, noPrompt string }
+
+func (c confirmFake) Transcribe(ctx context.Context, s []int16, sr int) (string, error) {
+	return c.primary, nil
+}
+func (c confirmFake) TranscribeNeutral(ctx context.Context, s []int16, sr int) (string, error) {
+	return c.neutral, nil
+}
+func (c confirmFake) TranscribeNoPrompt(ctx context.Context, s []int16, sr int) (string, error) {
+	return c.noPrompt, nil
+}
+
+func speechLikeFrames(t *testing.T) func() []int16 {
+	t.Helper()
+	rng := rand.New(rand.NewSource(42))
+	n := 0
+	return func() []int16 {
+		n++
+		return speechLikeFrame(rng, n%9 < 6)
+	}
+}
+
+func TestRunRejectsUnconfirmedHallucination(t *testing.T) {
+	called, _ := runOneUtterance(t, confirmFake{primary: "Ressy, clipea un minuto", neutral: "(música)", noPrompt: "(música)"}, speechLikeFrames(t))
+	if called {
+		t.Fatal("la alucinación sin confirmación no debe llegar al handler")
+	}
+}
+
+func TestRunAcceptsWhenNoPromptConfirms(t *testing.T) {
+	// La pasada neutra garblea («Recicle peso») pero la sin prompt sí oye la orden.
+	called, text := runOneUtterance(t, confirmFake{primary: "Ressy, clipea esto", neutral: "Recicle peso", noPrompt: "Resi, clipea esto"}, speechLikeFrames(t))
+	if !called || text != "Resi, clipea esto" {
+		t.Fatalf("confirmada por sin-prompt no aceptada: called=%v text=%q", called, text)
+	}
+}
+
 func TestWhisperTranscriberDisabledWithoutModel(t *testing.T) {
 	if _, err := NewWhisperTranscriber("whisper-cli", "", "es", time.Second); err == nil {
 		t.Fatal("sin modelo debe fallar al construir")

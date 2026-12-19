@@ -26,11 +26,14 @@ type Transcriber interface {
 	Transcribe(ctx context.Context, samples []int16, sampleRate int) (string, error)
 }
 
-// NeutralTranscriber es la segunda pasada con prompt neutro que confirma una
-// orden candidata: el prompt de sesgo alucina órdenes sobre audio ambiguo
-// (carrasperas, tarareos), pero sin sesgo esas alucinaciones desaparecen.
-type NeutralTranscriber interface {
+// ConfirmTranscriber aporta las pasadas de confirmación sin sesgo de órdenes
+// (prompt neutro y sin prompt). El prompt principal alucina órdenes sobre
+// audio ambiguo (carrasperas, tarareos); esas alucinaciones no se repiten en
+// las pasadas sin sesgo, mientras que una orden real suele confirmarse en
+// al menos una de las dos.
+type ConfirmTranscriber interface {
 	TranscribeNeutral(ctx context.Context, samples []int16, sampleRate int) (string, error)
+	TranscribeNoPrompt(ctx context.Context, samples []int16, sampleRate int) (string, error)
 }
 
 // AudioFrames captura el micrófono con ffmpeg (pulse → s16le 16 kHz) y emite
@@ -124,21 +127,32 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 					log.Printf("transcripción: %v", err)
 					return
 				}
-				// Confirmación anti-alucinación: solo si la pasada con prompt
-				// parece una orden se verifica con prompt neutro; sin
-				// confirmación se descarta (ruido/risa/tarareo ambiguo).
+				// Confirmación anti-alucinación por votación 2 de 3: el prompt
+				// de órdenes propone; las pasadas sin sesgo (neutro y sin
+				// prompt) deben confirmar al menos una. El tarareo/la carraspera
+				// solo consiguen el voto del prompt; una orden real repetida en
+				// voz baja puede fallar una pasada y aun así confirmarse en la otra.
 				if _, perr := grammar.Parse(text, 30*time.Second, 5*time.Minute); perr == nil {
-					if nt, ok := tr.(NeutralTranscriber); ok {
-						vtext, verr := nt.TranscribeNeutral(ctx, samples, DefaultSampleRate)
-						if verr != nil {
-							log.Printf("confirmación neutra: %v", verr)
+					if ct, ok := tr.(ConfirmTranscriber); ok {
+						confirmed := ""
+						for _, verify := range []func(ctx context.Context, s []int16, sr int) (string, error){
+							ct.TranscribeNeutral, ct.TranscribeNoPrompt,
+						} {
+							vtext, verr := verify(ctx, samples, DefaultSampleRate)
+							if verr != nil {
+								log.Printf("confirmación: %v", verr)
+								continue
+							}
+							if _, verr2 := grammar.Parse(vtext, 30*time.Second, 5*time.Minute); verr2 == nil {
+								confirmed = vtext
+								break
+							}
+						}
+						if confirmed == "" {
+							log.Printf("orden no confirmada (votación sin sesgo), descartada: %q", text)
 							return
 						}
-						if _, verr2 := grammar.Parse(vtext, 30*time.Second, 5*time.Minute); verr2 != nil {
-							log.Printf("orden no confirmada con prompt neutro (%v), descartada: %q / %q", verr2, text, vtext)
-							return
-						}
-						text = vtext
+						text = confirmed
 					}
 				}
 				log.Printf("transcripción: %q", text)

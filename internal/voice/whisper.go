@@ -89,6 +89,12 @@ func (w *WhisperTranscriber) Transcribe(ctx context.Context, samples []int16, sa
 // vocabulario de clips, para confirmar candidatas (anti-alucinación).
 const NeutralPrompt = "Esto es una conversación en español sobre videojuegos."
 
+// TranscribeNoPrompt transcribe sin ningún prompt: tercera pasada de
+// confirmación para la votación anti-alucinación.
+func (w *WhisperTranscriber) TranscribeNoPrompt(ctx context.Context, samples []int16, sampleRate int) (string, error) {
+	return w.transcribe(ctx, samples, sampleRate, "")
+}
+
 // TranscribeNeutral transcribe con el prompt neutro (confirmación).
 func (w *WhisperTranscriber) TranscribeNeutral(ctx context.Context, samples []int16, sampleRate int) (string, error) {
 	return w.transcribe(ctx, samples, sampleRate, NeutralPrompt)
