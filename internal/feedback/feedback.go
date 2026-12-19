@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // Kind distingue los momentos que se anuncian.
@@ -95,11 +96,47 @@ func playArgs() []string {
 	return []string{"-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-f", "pulse", "default"}
 }
 
-// Beep reproduce el único WAV del proceso (solo en Success) redirigiéndolo a
-// ffmpeg (dependencia ya existente) por su stdin.
+var clipPathCache = sync.OnceValues(func() (string, error) {
+	data, err := soundData(Success)
+	if err != nil {
+		return "", err
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(cache, "ressy-clips", "clip.wav")
+	if _, err := os.Stat(path); err == nil {
+		return path, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return "", err
+	}
+	return path, nil
+})
+
+// Beep reproduce el único WAV del proceso (solo en Success). Prefiere pw-play
+// (PipeWire directo: en el servicio de usuario no depende del servidor Pulse
+// ni de su variable de entorno) y cae a ffmpeg por stdin si no está.
 func Beep(ctx context.Context, ffmpegBin string, kind Kind) error {
 	if _, ok := beepFile(kind); !ok {
 		return nil
+	}
+	if pwplay, err := exec.LookPath("pw-play"); err == nil {
+		if path, err := clipPathCache(); err == nil {
+			if out, err := exec.CommandContext(ctx, pwplay, path).CombinedOutput(); err == nil {
+				return nil
+			} else {
+				_ = out // se intenta el respaldo con ffmpeg
+			}
+		}
 	}
 	data, err := soundData(kind)
 	if err != nil {
