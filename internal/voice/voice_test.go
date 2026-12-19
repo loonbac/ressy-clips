@@ -566,6 +566,111 @@ func (c *countingTranscriber) Transcribe(ctx context.Context, s []int16, sr int)
 	return "Resi, clipea esto", nil
 }
 
+func TestCandidateDumpFilename(t *testing.T) {
+	ts := time.Date(2026, 12, 19, 8, 4, 5, 12000000, time.UTC)
+	cases := []struct {
+		name    string
+		outcome string
+		dist    float64
+		offset  int
+		want    string
+	}{
+		{"accept dist<10 offset 0", "accept", 8.4, 0, "20261219-080405.012_accept_d8.4_o0ms.wav"},
+		{"reject dist 24.1", "reject", 24.1, 900, "20261219-080405.012_reject_d24.1_o900ms.wav"},
+		{"unknown outcome sanitized", "raro", 30.0, 1500, "20261219-080405.012_reject_d30.0_o1500ms.wav"},
+	}
+	for _, tc := range cases {
+		got := candidateDumpFilename(ts, tc.outcome, tc.dist, tc.offset)
+		if got != tc.want {
+			t.Errorf("%s: got %q, quiero %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestCandidateDumpEnabledGate(t *testing.T) {
+	t.Setenv("RESSY_DUMP_CANDIDATES", "")
+	if candidateDumpEnabled() {
+		t.Fatal("vacío debe estar deshabilitado")
+	}
+	t.Setenv("RESSY_DUMP_CANDIDATES", "1")
+	if !candidateDumpEnabled() {
+		t.Fatal("no vacío debe habilitar")
+	}
+}
+
+func TestPlanCandidateDumpRotation(t *testing.T) {
+	base := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+	makeFiles := func(n int) []candidateDumpFile {
+		files := make([]candidateDumpFile, 0, n)
+		for i := 0; i < n; i++ {
+			files = append(files, candidateDumpFile{
+				name:    "f" + string(rune('a'+i)) + ".wav",
+				modTime: base.Add(time.Duration(i) * time.Second),
+			})
+		}
+		return files
+	}
+	if got := planCandidateDumpRotation(makeFiles(5), 5); len(got) != 0 {
+		t.Fatalf("en el cupo no debe borrar nada: %v", got)
+	}
+	got := planCandidateDumpRotation(makeFiles(5), 3)
+	if len(got) != 2 || got[0] != "fa.wav" || got[1] != "fb.wav" {
+		t.Fatalf("debe borrar los 2 más viejos, got %v", got)
+	}
+}
+
+func TestRotateCandidateDumpsTempDir(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+	for i := 0; i < 105; i++ {
+		p := filepath.Join(dir, candidateDumpFilename(base.Add(time.Duration(i)*time.Second), "accept", 10.0, i))
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mt := base.Add(time.Duration(i) * time.Second)
+		if err := os.Chtimes(p, mt, mt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nota.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := rotateCandidateDumps(dir, candidateDumpMaxFiles); err != nil {
+		t.Fatalf("rotateCandidateDumps: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wavs := 0
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".wav") {
+			wavs++
+		}
+	}
+	if wavs != candidateDumpMaxFiles {
+		t.Fatalf("quedan %d wavs, quiero %d", wavs, candidateDumpMaxFiles)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "nota.txt")); err != nil {
+		t.Fatalf("archivo no-wav no debe tocarse: %v", err)
+	}
+}
+
+func TestDumpCandidateAudioWritesWAV(t *testing.T) {
+	dir := t.TempDir()
+	name := candidateDumpFilename(time.Now(), "accept", 12.3, 450)
+	if err := dumpCandidateAudio(dir, []int16{1, -1, 100}, DefaultSampleRate, name); err != nil {
+		t.Fatalf("dumpCandidateAudio: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 44+6 || string(data[:4]) != "RIFF" {
+		t.Fatalf("WAV mal formado: %d bytes", len(data))
+	}
+}
+
 func TestRunSkipsASRForLongUtteranceWithoutWake(t *testing.T) {
 	rng := rand.New(rand.NewSource(5))
 	n := 0
