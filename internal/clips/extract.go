@@ -22,23 +22,52 @@ var (
 	ErrWindowNotCovered = errors.New("los segmentos no cubren toda la ventana pedida")
 )
 
+// TrackRef es una pista de audio emparejada con un segmento de video:
+// Paths son los segmentos de audio que se solapan con él (un segmento de audio
+// puede aparecer en dos SegmentRef consecutivos en un borde), Start el inicio
+// del primero (cero si no hay audio) y Covered si el audio cubre el segmento
+// completo. Title es el nombre visible de la pista en el mp4.
+type TrackRef struct {
+	Name    string
+	Title   string
+	Paths   []string
+	Start   time.Time
+	Covered bool
+}
+
 // SegmentRef es lo mínimo que el extractor necesita de cada segmento.
 // AudioExpected marca las referencias de la captura nueva, que siempre
-// levanta un segmentador de audio: si falta el audio no se degrada en silencio
+// levanta segmentadores de audio: si falta el audio no se degrada en silencio
 // a video solo. Las referencias legacy/sintéticas sin esta bandera conservan
 // el respaldo de video solo cuando no hay audio.
-// AudioPaths son los segmentos de audio que se solapan con el video (un
-// segmento de audio puede aparecer en dos SegmentRef consecutivos en un borde),
-// AudioStart el inicio del primero (cero si no hay audio) y AudioCovered si el
-// audio cubre el segmento completo.
+// Tracks lleva las pistas de audio separadas (escritorio, micrófono, Discord).
+// AudioPaths/AudioStart/AudioCovered son el formato de pista única anterior y
+// siguen soportados cuando Tracks está vacío.
 type SegmentRef struct {
 	Path          string
+	Tracks        []TrackRef
 	AudioPaths    []string
 	AudioStart    time.Time
 	AudioCovered  bool
 	AudioExpected bool
 	Start         time.Time
 	Duration      time.Duration
+}
+
+// DefaultTrackTitle da el nombre visible de una pista por identificador.
+func DefaultTrackTitle(name string) string {
+	switch name {
+	case "escritorio":
+		return "Escritorio"
+	case "micro":
+		return "Micrófono Principal"
+	case "discord":
+		return "Discord"
+	case "":
+		return ""
+	default:
+		return name
+	}
 }
 
 // End devuelve el fin del segmento.
@@ -85,40 +114,97 @@ func Extract(ctx context.Context, ffmpegBin string, segments []SegmentRef, end t
 		return fmt.Errorf("%w: lo retenido termina en %s, la ventana en %s", ErrWindowNotCovered, chosen[len(chosen)-1].End().Format("15:04:05"), end.Format("15:04:05"))
 	}
 
-	// Cobertura de audio: si la captura espera audio, todos los segmentos
-	// elegidos deben estar cubiertos por el audio (incluido el caso de que
-	// falten todos: Pulse pudo atascarse antes de entregar datos). Si no se
-	// espera audio, un hueco parcial sigue fallando; solo el video solo íntegro
-	// (legacy) se permite.
-	audioExpected := false
-	hasAudio := 0
+	// Pistas: si los segmentos traen Tracks, se muxean como pistas de audio
+	// separadas; si no, se cae al formato de pista única (AudioPaths legacy).
+	multiTrack := false
 	for _, s := range chosen {
-		if s.AudioExpected {
-			audioExpected = true
-		}
-		if len(s.AudioPaths) > 0 {
-			hasAudio++
-		}
-	}
-	if audioExpected || hasAudio > 0 {
-		for _, s := range chosen {
-			if !s.AudioCovered {
-				return fmt.Errorf("%w: falta audio en el segmento %s", ErrWindowNotCovered, s.Path)
-			}
+		if len(s.Tracks) > 0 {
+			multiTrack = true
+			break
 		}
 	}
 
-	// Lista de audio: unir los AudioPaths de los elegidos en orden, sin repetir
-	// un segmento de audio que compartan dos referencias contiguas (borde).
-	var audioPaths []string
-	if hasAudio > 0 {
+	// Cobertura de audio y listas de segmentos por pista, en el orden recibido.
+	type trackPlan struct {
+		name    string
+		title   string
+		paths   []string
+		start   time.Time
+		covered bool
+	}
+	var plans []trackPlan
+	if multiTrack {
+		order := []string{}
+		byName := map[string]*trackPlan{}
 		for _, s := range chosen {
-			for _, p := range s.AudioPaths {
-				if len(audioPaths) > 0 && audioPaths[len(audioPaths)-1] == p {
-					continue
+			for _, tr := range s.Tracks {
+				p, ok := byName[tr.Name]
+				if !ok {
+					p = &trackPlan{name: tr.Name, title: tr.Title, covered: true}
+					if p.title == "" {
+						p.title = DefaultTrackTitle(tr.Name)
+					}
+					byName[tr.Name] = p
+					order = append(order, tr.Name)
 				}
-				audioPaths = append(audioPaths, p)
+				if !tr.Covered {
+					p.covered = false
+				}
+				if p.start.IsZero() && len(tr.Paths) > 0 {
+					p.start = tr.Start
+				}
+				for _, path := range tr.Paths {
+					if len(p.paths) > 0 && p.paths[len(p.paths)-1] == path {
+						continue
+					}
+					p.paths = append(p.paths, path)
+				}
 			}
+		}
+		for _, name := range order {
+			p := byName[name]
+			// Una pista sin ningún tramo de audio no tiene nada que muxear; si
+			// era requerida (covered=false) la extracción falla.
+			if !p.covered {
+				return fmt.Errorf("%w: falta audio en la pista %q", ErrWindowNotCovered, p.name)
+			}
+			if len(p.paths) == 0 {
+				continue
+			}
+			plans = append(plans, *p)
+		}
+	} else {
+		audioExpected := false
+		hasAudio := 0
+		for _, s := range chosen {
+			if s.AudioExpected {
+				audioExpected = true
+			}
+			if len(s.AudioPaths) > 0 {
+				hasAudio++
+			}
+		}
+		if audioExpected || hasAudio > 0 {
+			for _, s := range chosen {
+				if !s.AudioCovered {
+					return fmt.Errorf("%w: falta audio en el segmento %s", ErrWindowNotCovered, s.Path)
+				}
+			}
+		}
+		if hasAudio > 0 {
+			p := trackPlan{name: "", covered: true, start: chosen[0].AudioStart}
+			for _, s := range chosen {
+				if p.start.IsZero() && len(s.AudioPaths) > 0 {
+					p.start = s.AudioStart
+				}
+				for _, path := range s.AudioPaths {
+					if len(p.paths) > 0 && p.paths[len(p.paths)-1] == path {
+						continue
+					}
+					p.paths = append(p.paths, path)
+				}
+			}
+			plans = append(plans, p)
 		}
 	}
 
@@ -130,13 +216,17 @@ func Extract(ctx context.Context, ffmpegBin string, segments []SegmentRef, end t
 		return err
 	}
 	defer os.Remove(listFile)
-	var audioListFile string
-	if len(audioPaths) > 0 {
-		audioListFile, err = createConcatList(filepath.Dir(outPath), audioPaths)
+	var audioListFiles []string
+	for _, p := range plans {
+		lf, err := createConcatList(filepath.Dir(outPath), p.paths)
 		if err != nil {
+			for _, f := range audioListFiles {
+				os.Remove(f)
+			}
 			return err
 		}
-		defer os.Remove(audioListFile)
+		audioListFiles = append(audioListFiles, lf)
+		defer os.Remove(lf)
 	}
 
 	// El mp4 se escribe primero en un temporal local: el muxer busca atrás al
@@ -157,40 +247,42 @@ func Extract(ctx context.Context, ffmpegBin string, segments []SegmentRef, end t
 	// el keyframe previo y puede perder el final. Concatenando los segmentos
 	// completos que cubren la ventana, ambas pistas nacen alineadas y la ventana
 	// queda entera contenida, redondeada a límites de segmento.
-	var args []string
-	if audioListFile != "" {
-		// Alineación A/V por recorte exacto de audio (sin itsoffset: itsoffset
-		// negativo con -c copy no recorta la cabeza y deja el audio adelantado;
-		// además el audio es PCM para evitar deriva de priming AAC, ver capture).
-		// head = V0-A0: cuánto empieza el audio antes que el video elegido.
+	args := []string{"-hide_banner", "-loglevel", "error", "-y",
+		"-f", "concat", "-safe", "0", "-i", listFile}
+	for _, lf := range audioListFiles {
+		args = append(args, "-f", "concat", "-safe", "0", "-i", lf)
+	}
+	if len(plans) == 0 {
+		args = append(args, "-c", "copy", "-movflags", "+faststart", tmpPath)
+	} else {
+		args = append(args, "-map", "0:v")
+		for i := range plans {
+			args = append(args, "-map", fmt.Sprintf("%d:a", i+1))
+		}
+		// Alineación A/V por pista: head = V0-A0 es cuánto empieza el audio
+		// antes que el video elegido. Redondeo a ms (≤0,5 ms de error), único
+		// formato entero que acepta adelay.
 		v0 := chosen[0].Start
 		vend := chosen[len(chosen)-1].End()
-		a0 := chosen[0].AudioStart
-		head := v0.Sub(a0)
 		span := vend.Sub(v0)
-		var afilter string
-		if head >= 0 {
-			// Audio arranca antes o justo: recortar la cabeza hasta V0 y tomar
-			// exactamente el tramo del video.
-			afilter = fmt.Sprintf("atrim=start=%.3f:end=%.3f,asetpts=PTS-STARTPTS", head.Seconds(), (head + span).Seconds())
-		} else {
-			// Audio arranca después: rellenar el hueco inicial con silencio.
-			// Redondeo a ms (≤0,5 ms de error), único formato entero que acepta adelay.
-			delayMS := int((-head).Round(time.Millisecond) / time.Millisecond)
-			afilter = fmt.Sprintf("adelay=%d:all=1,atrim=end=%.3f,asetpts=PTS-STARTPTS", delayMS, span.Seconds())
+		for i, p := range plans {
+			head := v0.Sub(p.start)
+			var afilter string
+			if head >= 0 {
+				afilter = fmt.Sprintf("atrim=start=%.3f:end=%.3f,asetpts=PTS-STARTPTS", head.Seconds(), (head + span).Seconds())
+			} else {
+				delayMS := int((-head).Round(time.Millisecond) / time.Millisecond)
+				afilter = fmt.Sprintf("adelay=%d:all=1,atrim=end=%.3f,asetpts=PTS-STARTPTS", delayMS, span.Seconds())
+			}
+			args = append(args, fmt.Sprintf("-filter:a:%d", i), afilter)
+			if title := p.title; title != "" {
+				args = append(args,
+					fmt.Sprintf("-metadata:s:a:%d", i), "title="+title,
+					fmt.Sprintf("-metadata:s:a:%d", i), "handler_name="+title)
+			}
 		}
-		args = []string{"-hide_banner", "-loglevel", "error", "-y",
-			"-f", "concat", "-safe", "0", "-i", listFile,
-			"-f", "concat", "-safe", "0", "-i", audioListFile,
-			"-map", "0:v", "-map", "1:a",
-			"-af", afilter,
-			"-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
-			"-movflags", "+faststart", tmpPath}
-	} else {
-		args = []string{"-hide_banner", "-loglevel", "error", "-y",
-			"-f", "concat", "-safe", "0", "-i", listFile,
-			"-c", "copy",
-			"-movflags", "+faststart", tmpPath}
+		args = append(args, "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+			"-movflags", "+faststart", tmpPath)
 	}
 	out, err := exec.CommandContext(ctx, ffmpegBin, args...).CombinedOutput()
 	if err != nil {

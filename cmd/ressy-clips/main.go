@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/loonbac/ressy-clips/internal/audio"
 	"github.com/loonbac/ressy-clips/internal/capture"
 	"github.com/loonbac/ressy-clips/internal/clips"
 	"github.com/loonbac/ressy-clips/internal/config"
@@ -122,13 +123,31 @@ func main() {
 			log.Printf("sin salida landscape vía niri (%v); el grabador usará su defecto", err)
 		}
 	}
+	var audioRouter *audio.Router
 	if !*noCapture {
+		// Separación en 3 pistas: buses PipeWire para escritorio (sin Discord) y
+		// Discord (fan-out de cada stream a su bus, sin tocar la salida física).
+		// Si el router falla se sigue con la pista única monitor+micro.
+		audioRouter = audio.NewRouter()
+		tracks := []capture.AudioTrackConfig{
+			{Name: "escritorio", Source: audio.MonitorEscritorio},
+			{Name: "micro", Source: *mic},
+			{Name: "discord", Source: audio.MonitorDiscord},
+		}
+		if err := audioRouter.Start(ctx); err != nil {
+			log.Printf("separación de audio no disponible (%v); se captura una pista mezclada", err)
+			audioRouter = nil
+			tracks = nil
+		}
+		if audioRouter != nil {
+			defer audioRouter.Stop()
+		}
 		mgr = capture.NewManager(capture.Config{
 			RecorderBin: *recorderBin, FFmpegBin: *ffmpegBin, FFProbeBin: *ffprobeBin,
 			Output: *output, MonitorSource: *monitor, MicSource: *mic,
 			Framerate: *framerate, BitrateBps: *bitrateMbps * 1_000_000,
 			SegmentSeconds: *segmentSecs, Retention: time.Duration(*retentionMin) * time.Minute,
-			SegmentsDir: *segmentsDir,
+			SegmentsDir: *segmentsDir, AudioTracks: tracks,
 		})
 		if err := mgr.Start(ctx); err != nil {
 			log.Fatalf("captura: %v", err)
@@ -177,12 +196,41 @@ func main() {
 			case <-time.After(250 * time.Millisecond):
 			}
 		}
+		// Pista Discord solo si hubo un stream de Discord activo en la ventana:
+		// «si no hay discord abierto entonces se ignora la pista».
+		includeDiscord := audioRouter != nil && audioRouter.DiscordActiveBetween(end.Add(-dur), end)
 		refs := make([]clips.SegmentRef, len(segs)) // ya cubierto o vencido el plazo: Extract juzga
 		for i, s := range segs {
-			refs[i] = clips.SegmentRef{
-				Path: s.Path, AudioPaths: s.AudioPaths, AudioStart: s.AudioStart, AudioCovered: s.AudioCovered,
-				AudioExpected: s.AudioExpected, Start: s.Start, Duration: s.Duration,
+			ref := clips.SegmentRef{
+				Path: s.Path, AudioExpected: s.AudioExpected,
+				Start: s.Start, Duration: s.Duration,
 			}
+			// Modo de respaldo (router caído): una sola pista con nombre "" es el
+			// formato legacy de pista mezclada; se pasa tal cual al extractor.
+			if len(s.Tracks) == 1 && s.Tracks[0].Name == "" {
+				ref.AudioPaths = s.Tracks[0].Paths
+				ref.AudioStart = s.Tracks[0].Start
+				ref.AudioCovered = s.Tracks[0].Covered
+				ref.AudioExpected = true
+			} else if len(s.Tracks) > 0 {
+				ref.AudioExpected = true
+				ref.Tracks = make([]clips.TrackRef, 0, len(s.Tracks))
+				for _, name := range []string{"escritorio", "micro", "discord"} {
+					if name == "discord" && !includeDiscord {
+						continue
+					}
+					for _, tr := range s.Tracks {
+						if tr.Name != name {
+							continue
+						}
+						ref.Tracks = append(ref.Tracks, clips.TrackRef{
+							Name: tr.Name, Title: clips.DefaultTrackTitle(tr.Name),
+							Paths: tr.Paths, Start: tr.Start, Covered: tr.Covered,
+						})
+					}
+				}
+			}
+			refs[i] = ref
 		}
 		name := end.Format("2006-01-02_15-04-05") + ".mp4"
 		out := filepath.Join(*clipsDir, name)
@@ -286,6 +334,9 @@ func main() {
 		select {
 		case <-mgr.Fatal():
 			mgr.Stop() // os.Exit no ejecuta defers: parar procesos a mano antes de salir
+			if audioRouter != nil {
+				audioRouter.Stop()
+			}
 			os.Exit(1)
 		default:
 		}

@@ -2,6 +2,7 @@ package clips
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -375,4 +376,196 @@ func TestExtractAlignsStreamStarts(t *testing.T) {
 		// ventana y los 8 s de audio cubren sobrado los 6 s de video.
 		assertAligned(t, segs, "adelay.mp4")
 	})
+}
+
+// makeSegmentsTracks genera 3 segmentos de video de 2 s y tres pistas de audio
+// segmentadas por nombre (escritorio, micro, discord), emparejadas por solape.
+func makeSegmentsTracks(t *testing.T, dir string, tracks []string) []SegmentRef {
+	t.Helper()
+	ff := ffmpegPath(t)
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe no disponible")
+	}
+	out, err := exec.Command(ff, "-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=6",
+		"-c:v", "libx264", "-preset", "ultrafast", "-g", "30",
+		"-f", "segment", "-segment_time", "2", "-reset_timestamps", "1",
+		filepath.Join(dir, "seg-%05d.mkv")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("generar video: %v: %s", err, out)
+	}
+	for _, name := range tracks {
+		out, err = exec.Command(ff, "-hide_banner", "-loglevel", "error", "-y",
+			"-f", "lavfi", "-i", "sine=frequency=330:duration=8",
+			"-c:a", "pcm_s16le", "-f", "segment", "-segment_time", "1", "-reset_timestamps", "1",
+			filepath.Join(dir, "seg-audio-"+name+"-%05d.mka")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("generar audio %s: %v: %s", name, err, out)
+		}
+	}
+	start := time.Now().Add(-time.Minute)
+	var segs []SegmentRef
+	for i := 0; i < 3; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("seg-%05d.mkv", i))
+		if _, err := os.Stat(p); err != nil {
+			continue
+		}
+		d := time.Duration(probeSeconds(t, ffprobe, p) * float64(time.Second))
+		segs = append(segs, SegmentRef{Path: p, AudioExpected: true, Start: start, Duration: d})
+		start = start.Add(d)
+	}
+	if len(segs) != 3 {
+		t.Fatalf("quiero 3 segmentos de video, hay %d", len(segs))
+	}
+	audioStart := segs[0].Start.Add(-700 * time.Millisecond)
+	type span struct {
+		path       string
+		start, end time.Time
+	}
+	for _, name := range tracks {
+		var spans []span
+		at := audioStart
+		for i := 0; i < 20; i++ {
+			ap := filepath.Join(dir, fmt.Sprintf("seg-audio-%s-%05d.mka", name, i))
+			if _, err := os.Stat(ap); err != nil {
+				continue
+			}
+			ad := time.Duration(probeSeconds(t, ffprobe, ap) * float64(time.Second))
+			spans = append(spans, span{path: ap, start: at, end: at.Add(ad)})
+			at = at.Add(ad)
+		}
+		for i := range segs {
+			var paths []string
+			var first time.Time
+			covered := true
+			lastEnd := time.Time{}
+			for _, sp := range spans {
+				if !sp.end.After(segs[i].Start) || !sp.start.Before(segs[i].End()) {
+					continue
+				}
+				if len(paths) == 0 {
+					first = sp.start
+				}
+				paths = append(paths, sp.path)
+				if sp.end.After(lastEnd) {
+					lastEnd = sp.end
+				}
+			}
+			if len(paths) == 0 {
+				covered = false
+			} else {
+				covered = !first.After(segs[i].Start.Add(testAudioCoverTolerance)) &&
+					!lastEnd.Before(segs[i].End().Add(-testAudioCoverTolerance))
+			}
+			segs[i].Tracks = append(segs[i].Tracks, TrackRef{Name: name, Title: DefaultTrackTitle(name), Paths: paths, Start: first, Covered: covered})
+		}
+	}
+	return segs
+}
+
+func probeTags(t *testing.T, ffprobe, path string) []map[string]any {
+	t.Helper()
+	out, err := exec.Command(ffprobe, "-v", "error", "-show_entries",
+		"stream=index,codec_type:stream_tags=handler_name,name", "-of", "json", path).Output()
+	if err != nil {
+		t.Fatalf("ffprobe tags: %v", err)
+	}
+	var parsed struct {
+		Streams []map[string]any `json:"streams"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("parse ffprobe: %v", err)
+	}
+	return parsed.Streams
+}
+
+func streamSummary(t *testing.T, ffprobe, path string) (video int, audio int, handlerNames []string) {
+	t.Helper()
+	for _, st := range probeTags(t, ffprobe, path) {
+		switch st["codec_type"] {
+		case "video":
+			video++
+		case "audio":
+			audio++
+			name := ""
+			if tags, ok := st["tags"].(map[string]any); ok {
+				if h, ok := tags["handler_name"].(string); ok {
+					name = h
+				}
+			}
+			handlerNames = append(handlerNames, name)
+		}
+	}
+	return
+}
+
+// Con 3 pistas el mp4 sale con video + 3 pistas de audio tituladas en orden.
+func TestExtractThreeTracksWithTitles(t *testing.T) {
+	ff := ffmpegPath(t)
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe no disponible")
+	}
+	tmp := t.TempDir()
+	segs := makeSegmentsTracks(t, tmp, []string{"escritorio", "micro", "discord"})
+	out := filepath.Join(tmp, "out", "clip.mp4")
+	if err := Extract(context.Background(), ff, segs, segs[len(segs)-1].End(), 3*time.Second, out); err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	video, audio, names := streamSummary(t, ffprobe, out)
+	if video != 1 || audio != 3 {
+		t.Fatalf("streams video=%d audio=%d, quiero 1 video y 3 audio", video, audio)
+	}
+	want := []string{"Escritorio", "Micrófono Principal", "Discord"}
+	for i, w := range want {
+		if i < len(names) && names[i] != w {
+			t.Fatalf("pista %d handler=%q, quiero %q (todas: %v)", i, names[i], w, names)
+		}
+	}
+}
+
+// Si el llamante omite la pista Discord (no había Discord abierto), el mp4
+// sale con 2 pistas de audio.
+func TestExtractTwoTracksWithoutDiscord(t *testing.T) {
+	ff := ffmpegPath(t)
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe no disponible")
+	}
+	tmp := t.TempDir()
+	segs := makeSegmentsTracks(t, tmp, []string{"escritorio", "micro"})
+	out := filepath.Join(tmp, "out", "clip.mp4")
+	if err := Extract(context.Background(), ff, segs, segs[len(segs)-1].End(), 3*time.Second, out); err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	video, audio, names := streamSummary(t, ffprobe, out)
+	if video != 1 || audio != 2 {
+		t.Fatalf("streams video=%d audio=%d, quiero 1 video y 2 audio", video, audio)
+	}
+	if len(names) == 2 && (names[0] != "Escritorio" || names[1] != "Micrófono Principal") {
+		t.Fatalf("nombres = %v, quiero [Escritorio Micrófono Principal]", names)
+	}
+}
+
+// Una pista requerida sin cobertura falla la extracción en vez de salir muda.
+func TestExtractMissingTrackFails(t *testing.T) {
+	ff := ffmpegPath(t)
+	tmp := t.TempDir()
+	segs := makeSegmentsTracks(t, tmp, []string{"escritorio", "micro"})
+	for i := range segs {
+		for j := range segs[i].Tracks {
+			if segs[i].Tracks[j].Name == "micro" {
+				segs[i].Tracks[j].Covered = false
+			}
+		}
+	}
+	out := filepath.Join(tmp, "clip.mp4")
+	err := Extract(context.Background(), ff, segs, segs[len(segs)-1].End(), 3*time.Second, out)
+	if !errors.Is(err, ErrWindowNotCovered) {
+		t.Fatalf("err = %v, quiero ErrWindowNotCovered", err)
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Fatalf("no debía quedar archivo, stat err = %v", statErr)
+	}
 }
