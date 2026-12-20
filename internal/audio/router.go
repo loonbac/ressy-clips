@@ -9,7 +9,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os/exec"
 	"strings"
@@ -61,20 +63,55 @@ type Link struct {
 	InPort  int
 }
 
-// ParseDump lee el JSON de `pw-dump` (un array de objetos con id/type/info).
-func ParseDump(data []byte) (Dump, error) {
-	var raw []struct {
-		ID   int             `json:"id"`
-		Type string          `json:"type"`
-		Info json.RawMessage `json:"info"`
-	}
+type rawDumpObject struct {
+	ID   int             `json:"id"`
+	Type string          `json:"type"`
+	Info json.RawMessage `json:"info"`
+}
+
+// GraphState mantiene el subconjunto vivo del grafo PipeWire actualizado a
+// partir de los volcados incrementales de `pw-dump --monitor`.
+type GraphState struct {
+	nodes map[int]Node
+	ports map[int]Port
+	links map[int]Link
+}
+
+// ApplyJSON aplica un array JSON emitido por `pw-dump` o `pw-dump --monitor`
+// sobre el estado acumulado y devuelve true si cambió algún Node, Port o Link.
+func (g *GraphState) ApplyJSON(data []byte) (bool, error) {
+	var raw []rawDumpObject
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return Dump{}, fmt.Errorf("parsear pw-dump: %w", err)
+		return false, fmt.Errorf("parsear pw-dump: %w", err)
 	}
-	var d Dump
+	return g.applyObjects(raw), nil
+}
+
+func (g *GraphState) applyObjects(raw []rawDumpObject) bool {
+	if g.nodes == nil {
+		g.nodes = map[int]Node{}
+		g.ports = map[int]Port{}
+		g.links = map[int]Link{}
+	}
+	touched := false
 	for _, o := range raw {
 		if len(o.Info) == 0 || string(o.Info) == "null" {
-			continue // objeto eliminado en un volcado incremental
+			if _, ok := g.nodes[o.ID]; ok {
+				delete(g.nodes, o.ID)
+				touched = true
+			}
+			if _, ok := g.ports[o.ID]; ok {
+				delete(g.ports, o.ID)
+				touched = true
+			}
+			if _, ok := g.links[o.ID]; ok {
+				delete(g.links, o.ID)
+				touched = true
+			}
+			continue
+		}
+		if o.Type != "PipeWire:Interface:Node" && o.Type != "PipeWire:Interface:Port" && o.Type != "PipeWire:Interface:Link" {
+			continue
 		}
 		var info struct {
 			Props map[string]any `json:"props"`
@@ -107,25 +144,56 @@ func ParseDump(data []byte) (Dump, error) {
 		}
 		switch o.Type {
 		case "PipeWire:Interface:Node":
-			d.Nodes = append(d.Nodes, Node{
+			g.nodes[o.ID] = Node{
 				ID: o.ID, Type: o.Type,
 				Name: str("node.name"), Class: str("media.class"),
 				App: str("application.name"), Bin: str("application.process.binary"),
 				Media: str("media.name"),
-			})
+			}
+			touched = true
 		case "PipeWire:Interface:Port":
-			d.Ports = append(d.Ports, Port{
+			g.ports[o.ID] = Port{
 				ID: o.ID, NodeID: num("node.id"), Name: str("port.name"),
 				Direction: str("port.direction"), Channel: str("audio.channel"),
-			})
+			}
+			touched = true
 		case "PipeWire:Interface:Link":
-			d.Links = append(d.Links, Link{
+			g.links[o.ID] = Link{
 				OutNode: num("link.output.node"), OutPort: num("link.output.port"),
 				InNode: num("link.input.node"), InPort: num("link.input.port"),
-			})
+			}
+			touched = true
 		}
 	}
-	return d, nil
+	return touched
+}
+
+// Dump proyecta el estado vivo a slices para las funciones puras del router.
+func (g *GraphState) Dump() Dump {
+	d := Dump{
+		Nodes: make([]Node, 0, len(g.nodes)),
+		Ports: make([]Port, 0, len(g.ports)),
+		Links: make([]Link, 0, len(g.links)),
+	}
+	for _, n := range g.nodes {
+		d.Nodes = append(d.Nodes, n)
+	}
+	for _, p := range g.ports {
+		d.Ports = append(d.Ports, p)
+	}
+	for _, l := range g.links {
+		d.Links = append(d.Links, l)
+	}
+	return d
+}
+
+// ParseDump lee el JSON de `pw-dump` (un array de objetos con id/type/info).
+func ParseDump(data []byte) (Dump, error) {
+	var g GraphState
+	if _, err := g.ApplyJSON(data); err != nil {
+		return Dump{}, err
+	}
+	return g.Dump(), nil
 }
 
 // IsDiscordStream dice si un nodo de salida es audio de Discord/Equibop.
@@ -243,6 +311,7 @@ type Router struct {
 	discord   []discordInterval
 	stopped   bool
 	cmd       *exec.Cmd
+	monCmd    *exec.Cmd
 	stdin     interface{ Write([]byte) (int, error) }
 	run       func(ctx context.Context, args ...string) ([]byte, error)
 	runLink   func(ctx context.Context, args ...string) error
@@ -335,16 +404,19 @@ func (r *Router) startCLI(ctx context.Context) error {
 	return nil
 }
 
-// Stop cierra pw-cli (los buses desaparecen con él).
+// Stop cierra pw-cli y el monitor pw-dump (los buses desaparecen con pw-cli).
 func (r *Router) Stop() {
 	r.mu.Lock()
 	r.stopped = true
-	cmd, in := r.cmd, r.stdin
+	cmd, mon, in := r.cmd, r.monCmd, r.stdin
 	r.mu.Unlock()
 	if in != nil {
 		if c, ok := in.(interface{ Close() error }); ok {
 			_ = c.Close()
 		}
+	}
+	if mon != nil && mon.Process != nil {
+		_ = mon.Process.Kill()
 	}
 	if cmd != nil && cmd.Process != nil {
 		if err := cmd.Process.Kill(); err != nil {
@@ -353,19 +425,83 @@ func (r *Router) Stop() {
 	}
 }
 
-// watch reconcilia en cada cambio de PipeWire (y cada pollEvery por si se
-// pierde un evento): crea los enlaces que faltan y registra la actividad de
-// Discord.
+// watch escucha cambios de PipeWire mediante un único proceso `pw-dump --monitor`
+// en lugar de hacer polling cada 2 s. Si el monitor cae inesperadamente, hace
+// una reconciliación de respaldo y reintenta tras pollEvery.
 func (r *Router) watch(ctx context.Context) {
-	ticker := time.NewTicker(r.pollEvery)
-	defer ticker.Stop()
+	retryWait := r.pollEvery
+	if retryWait <= 0 {
+		retryWait = 2 * time.Second
+	}
 	for {
-		r.reconcile(ctx)
+		if err := r.runMonitor(ctx); err != nil && ctx.Err() == nil {
+			r.mu.Lock()
+			stopped := r.stopped
+			r.mu.Unlock()
+			if stopped {
+				return
+			}
+			log.Printf("audio: pw-dump --monitor terminó (%v); reintento en %s", err, retryWait)
+			r.reconcile(ctx)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-time.After(retryWait):
 		}
+	}
+}
+
+func (r *Router) runMonitor(ctx context.Context) error {
+	cmd := exec.CommandContext(ctx, "pw-dump", "--monitor", "--no-colors")
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("stdout pw-dump --monitor: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("arrancar pw-dump --monitor: %w", err)
+	}
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return nil
+	}
+	r.monCmd = cmd
+	r.mu.Unlock()
+
+	readErr := r.consumeMonitor(ctx, out)
+	waitErr := cmd.Wait()
+	r.mu.Lock()
+	if r.monCmd == cmd {
+		r.monCmd = nil
+	}
+	r.mu.Unlock()
+	if readErr != nil {
+		return readErr
+	}
+	return waitErr
+}
+
+// consumeMonitor decodifica la secuencia de arrays JSON emitidos por
+// `pw-dump --monitor` y reconcilia los enlaces solo cuando cambia algún Node,
+// Port o Link.
+func (r *Router) consumeMonitor(ctx context.Context, rd io.Reader) error {
+	dec := json.NewDecoder(rd)
+	var state GraphState
+	for {
+		var raw []rawDumpObject
+		if err := dec.Decode(&raw); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		if !state.applyObjects(raw) {
+			continue
+		}
+		r.reconcileDump(ctx, state.Dump())
 	}
 }
 
@@ -378,6 +514,10 @@ func (r *Router) reconcile(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	r.reconcileDump(ctx, d)
+}
+
+func (r *Router) reconcileDump(ctx context.Context, d Dump) {
 	esc, dis := BusIDs(d)
 	if esc == 0 || dis == 0 {
 		return

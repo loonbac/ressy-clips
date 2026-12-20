@@ -206,11 +206,22 @@ func (m *Manager) recorderArgs() []string {
 	return args
 }
 
+const (
+	// segmentListSize acota el tamaño de los CSV escritos por ffmpeg -f segment
+	// para que no crezcan sin límite en corridas de días (500 entradas ≈ 20 KB,
+	// más de 16 min a 2 s por segmento).
+	segmentListSize = "500"
+	// pruneInterval controla cada cuánto RunMaintainer poda segmentos viejos.
+	pruneInterval = 10 * time.Second
+)
+
 func (m *Manager) videoArgs(pattern string) []string {
+	listPath := filepath.Join(filepath.Dir(pattern), "seg-video.csv")
 	return []string{"-hide_banner", "-loglevel", "warning",
 		"-i", "pipe:0",
 		"-map", "0:v", "-c:v", "copy",
 		"-f", "segment", "-segment_time", strconv.Itoa(m.cfg.SegmentSeconds),
+		"-segment_list", listPath, "-segment_list_type", "csv", "-segment_list_size", segmentListSize,
 		"-reset_timestamps", "1", pattern}
 }
 
@@ -231,6 +242,8 @@ func (m *Manager) audioArgs(runDir string) []string {
 			"-map", "[aout]",
 			"-c:a", "pcm_s16le",
 			"-f", "segment", "-segment_time", strconv.Itoa(m.cfg.SegmentSeconds),
+			"-segment_list", filepath.Join(runDir, "seg-audio.csv"),
+			"-segment_list_type", "csv", "-segment_list_size", segmentListSize,
 			"-reset_timestamps", "1", filepath.Join(runDir, "seg-audio-%05d.mka"))
 	}
 	args := append([]string{}, base...)
@@ -242,6 +255,8 @@ func (m *Manager) audioArgs(runDir string) []string {
 			"-map", strconv.Itoa(i)+":a",
 			"-c:a", "pcm_s16le",
 			"-f", "segment", "-segment_time", strconv.Itoa(m.cfg.SegmentSeconds),
+			"-segment_list", filepath.Join(runDir, "seg-audio-"+t.Name+".csv"),
+			"-segment_list_type", "csv", "-segment_list_size", segmentListSize,
 			"-reset_timestamps", "1",
 			filepath.Join(runDir, "seg-audio-"+t.Name+"-%05d.mka"))
 	}
@@ -634,6 +649,50 @@ func overlappingAudio(start, end time.Time, audioSegs []audioSegInfo) (paths []s
 	return paths, firstStart, covered
 }
 
+// loadSegmentListDurations lee las duraciones escritas por `ffmpeg -f segment
+// -segment_list_type csv` (líneas `archivo,inicio_s,fin_s`). Evita lanzar
+// ffprobe para cada segmento cerrado; los archivos ausentes o malformados se
+// ignoran y caen al respaldo de ffprobe.
+func loadSegmentListDurations(runDir string) map[string]time.Duration {
+	if runDir == "" {
+		return nil
+	}
+	matches, err := filepath.Glob(filepath.Join(runDir, "seg-*.csv"))
+	if err != nil || len(matches) == 0 {
+		return nil
+	}
+	out := make(map[string]time.Duration)
+	for _, csvPath := range matches {
+		f, err := os.Open(csvPath)
+		if err != nil {
+			continue
+		}
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			parts := strings.Split(line, ",")
+			if len(parts) != 3 {
+				continue
+			}
+			startSec, err1 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+			endSec, err2 := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64)
+			if err1 != nil || err2 != nil || endSec <= startSec {
+				continue
+			}
+			name := filepath.Base(strings.TrimSpace(parts[0]))
+			if name == "" || name == "." {
+				continue
+			}
+			out[filepath.Join(runDir, name)] = time.Duration((endSec - startSec) * float64(time.Second))
+		}
+		f.Close()
+	}
+	return out
+}
+
 func (m *Manager) probeDuration(ctx context.Context, path string) (time.Duration, error) {
 	out, err := exec.CommandContext(ctx, m.cfg.FFProbeBin, "-v", "error",
 		"-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path).Output()
@@ -697,6 +756,16 @@ func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 	m.mu.Lock()
 	running := !m.stopped
 	m.mu.Unlock()
+	var csvDurs map[string]time.Duration
+	csvLoaded := false
+	lookupCSV := func(path string) (time.Duration, bool) {
+		if !csvLoaded {
+			csvDurs = loadSegmentListDurations(runDir)
+			csvLoaded = true
+		}
+		d, ok := csvDurs[path]
+		return d, ok
+	}
 	for idx, path := range paths {
 		if running && idx == maxIdx {
 			continue // aún abierto
@@ -705,9 +774,13 @@ func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 		d, cached := m.durations[path]
 		m.mu.Unlock()
 		if !cached {
-			d, err = m.probeDuration(ctx, path)
-			if err != nil {
-				continue // segmento a medio cerrar: se reintenta en la siguiente pasada
+			if cd, ok := lookupCSV(path); ok {
+				d = cd
+			} else {
+				d, err = m.probeDuration(ctx, path)
+				if err != nil {
+					continue // segmento a medio cerrar: se reintenta en la siguiente pasada
+				}
 			}
 			m.mu.Lock()
 			m.durations[path] = d
@@ -736,7 +809,7 @@ func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 	sort.Strings(trackNames)
 	audioByTrackSegs := map[string][]audioSegInfo{}
 	for _, name := range trackNames {
-		audioByTrackSegs[name] = m.audioTimeline(ctx, audioByTrack[name], running)
+		audioByTrackSegs[name] = m.audioTimelineWithCSV(ctx, audioByTrack[name], running, lookupCSV)
 	}
 	segments := BuildTimeline(start, files, history)
 	for i := range segments {
@@ -784,6 +857,10 @@ func (m *Manager) Segments(ctx context.Context) ([]Segment, error) {
 // falla, se usa solo la estimación (now-start). Para segmentos no últimos, un
 // fallo de sondeo trunca la línea de tiempo (no se encadena sobre un hueco).
 func (m *Manager) audioTimeline(ctx context.Context, audioPaths map[int]string, running bool) []audioSegInfo {
+	return m.audioTimelineWithCSV(ctx, audioPaths, running, nil)
+}
+
+func (m *Manager) audioTimelineWithCSV(ctx context.Context, audioPaths map[int]string, running bool, lookupCSV func(string) (time.Duration, bool)) []audioSegInfo {
 	idxs := make([]int, 0, len(audioPaths))
 	maxIdx := -1
 	for idx := range audioPaths {
@@ -807,20 +884,28 @@ func (m *Manager) audioTimeline(ctx context.Context, audioPaths map[int]string, 
 		d, cached := m.durations[path]
 		m.mu.Unlock()
 		if !cached {
-			var err error
-			d, err = m.probeDuration(ctx, path)
-			if err != nil {
-				if isLastRunning {
-					// El último (abierto) puede no ser sondeable todavía; se
-					// incluye igual más abajo con duración estimada (now-start).
-					info, statErr := os.Stat(path)
-					if statErr != nil {
-						break
-					}
-					files = append(files, audioFile{path: path, mtime: info.ModTime(), open: true})
-					continue
+			if isLastRunning {
+				// El último segmento está abierto: no lanzar ffprobe ni cachear
+				// una duración parcial; se estima abajo con (now-start).
+				info, statErr := os.Stat(path)
+				if statErr != nil {
+					break
 				}
-				break // hueco en la línea de audio: no encadenar lo que sigue
+				files = append(files, audioFile{path: path, mtime: info.ModTime(), open: true})
+				continue
+			}
+			if lookupCSV != nil {
+				if cd, ok := lookupCSV(path); ok {
+					d = cd
+					cached = true
+				}
+			}
+			if !cached {
+				var err error
+				d, err = m.probeDuration(ctx, path)
+				if err != nil {
+					break // hueco en la línea de audio: no encadenar lo que sigue
+				}
 			}
 			m.mu.Lock()
 			m.durations[path] = d
@@ -890,6 +975,7 @@ func (m *Manager) Prune(ctx context.Context) error {
 	for _, s := range segs {
 		if !s.End().After(cutoff) {
 			if err := os.Remove(s.Path); err == nil {
+				m.evictDuration(s.Path)
 				// byIndex conserva la duración: sin ella, los segmentos
 				// siguientes se situarían demasiado pronto en la línea de tiempo.
 				log.Printf("segmento podado %s", filepath.Base(s.Path))
@@ -899,6 +985,7 @@ func (m *Manager) Prune(ctx context.Context) error {
 							continue
 						}
 						if err := os.Remove(audioPath); err == nil {
+							m.evictDuration(audioPath)
 							log.Printf("segmento de audio podado %s", filepath.Base(audioPath))
 						}
 					}
@@ -924,6 +1011,7 @@ func (m *Manager) Prune(ctx context.Context) error {
 				continue
 			}
 			if err := os.Remove(path); err == nil {
+				m.evictDuration(path)
 				log.Printf("segmento de audio podado %s", filepath.Base(path))
 			}
 		}
@@ -931,9 +1019,15 @@ func (m *Manager) Prune(ctx context.Context) error {
 	return nil
 }
 
+func (m *Manager) evictDuration(path string) {
+	m.mu.Lock()
+	delete(m.durations, path)
+	m.mu.Unlock()
+}
+
 // RunMaintainer poda segmentos viejos hasta que el contexto se cancele.
 func (m *Manager) RunMaintainer(ctx context.Context) {
-	t := time.NewTicker(2 * time.Second)
+	t := time.NewTicker(pruneInterval)
 	defer t.Stop()
 	var lastErr string
 	for {
