@@ -295,9 +295,9 @@ func (m *Manager) videoArgs(pattern string) []string {
 // declaradas levanta una entrada Pulse y una salida segmentada por pista
 // (seg-audio-<name>-NNNNN.mka).
 func (m *Manager) audioArgs(runDir string) []string {
-	// PCM (no AAC): AAC agrega priming ~21 ms por segmento y concat/trim lo
-	// acumula (deriva A/V). PCM da duraciones por cantidad de muestras, exactas
-	// para el anclaje y el atrim del extractor.
+	// FLAC sin pérdida (no AAC): AAC agrega priming ~21 ms por segmento y
+	// concat/trim lo acumula (deriva A/V). FLAC mantiene duraciones exactas por
+	// cantidad de muestras y reduce ~2–3× el uso de RAM en tmpfs frente a PCM.
 	base := []string{"-hide_banner", "-loglevel", "warning"}
 	if len(m.cfg.AudioTracks) == 0 {
 		return append(base,
@@ -305,7 +305,7 @@ func (m *Manager) audioArgs(runDir string) []string {
 			"-f", "pulse", "-i", m.cfg.MicSource,
 			"-filter_complex", "[0:a][1:a]amix=inputs=2:weights=1 1:normalize=0[aout]",
 			"-map", "[aout]",
-			"-c:a", "pcm_s16le",
+			"-c:a", "flac",
 			"-f", "segment", "-segment_time", strconv.Itoa(m.cfg.SegmentSeconds),
 			"-segment_list", filepath.Join(runDir, "seg-audio.csv"),
 			"-segment_list_type", "csv", "-segment_list_size", segmentListSize,
@@ -318,7 +318,7 @@ func (m *Manager) audioArgs(runDir string) []string {
 	for i, t := range m.cfg.AudioTracks {
 		args = append(args,
 			"-map", strconv.Itoa(i)+":a",
-			"-c:a", "pcm_s16le",
+			"-c:a", "flac",
 			"-f", "segment", "-segment_time", strconv.Itoa(m.cfg.SegmentSeconds),
 			"-segment_list", filepath.Join(runDir, "seg-audio-"+t.Name+".csv"),
 			"-segment_list_type", "csv", "-segment_list_size", segmentListSize,
@@ -1040,13 +1040,16 @@ func (m *Manager) Prune(ctx context.Context) error {
 			}
 		}
 	}
+	debug := debugEnabled()
 	for _, s := range segs {
 		if !s.End().After(cutoff) {
 			if err := os.Remove(s.Path); err == nil {
 				m.evictDuration(s.Path)
 				// byIndex conserva la duración: sin ella, los segmentos
 				// siguientes se situarían demasiado pronto en la línea de tiempo.
-				log.Printf("segmento podado %s", filepath.Base(s.Path))
+				if debug {
+					log.Printf("segmento podado %s", filepath.Base(s.Path))
+				}
 				for _, tr := range s.Tracks {
 					for _, audioPath := range tr.Paths {
 						if keepAudio[audioPath] {
@@ -1054,7 +1057,9 @@ func (m *Manager) Prune(ctx context.Context) error {
 						}
 						if err := os.Remove(audioPath); err == nil {
 							m.evictDuration(audioPath)
-							log.Printf("segmento de audio podado %s", filepath.Base(audioPath))
+							if debug {
+								log.Printf("segmento de audio podado %s", filepath.Base(audioPath))
+							}
 						}
 					}
 				}
@@ -1080,11 +1085,17 @@ func (m *Manager) Prune(ctx context.Context) error {
 			}
 			if err := os.Remove(path); err == nil {
 				m.evictDuration(path)
-				log.Printf("segmento de audio podado %s", filepath.Base(path))
+				if debug {
+					log.Printf("segmento de audio podado %s", filepath.Base(path))
+				}
 			}
 		}
 	}
 	return nil
+}
+
+func debugEnabled() bool {
+	return strings.TrimSpace(os.Getenv("RESSY_DEBUG")) != ""
 }
 
 func (m *Manager) evictDuration(path string) {

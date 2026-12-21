@@ -1,8 +1,10 @@
 package capture
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -286,7 +288,7 @@ func TestAudioArgsPulseAmixPCM(t *testing.T) {
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"-f pulse -i mon", "-f pulse -i mic",
-		"amix=inputs=2:weights=1 1:normalize=0", "-c:a pcm_s16le",
+		"amix=inputs=2:weights=1 1:normalize=0", "-c:a flac",
 		"-f segment", "-segment_time 2", "-reset_timestamps 1", "/tmp/run/seg-audio-%05d.mka",
 	} {
 		if !strings.Contains(joined, want) {
@@ -322,7 +324,7 @@ func TestAudioArgsPerTrackSegments(t *testing.T) {
 		"/tmp/run/seg-audio-escritorio-%05d.mka",
 		"/tmp/run/seg-audio-micro-%05d.mka",
 		"/tmp/run/seg-audio-discord-%05d.mka",
-		"-c:a pcm_s16le", "-f segment", "-segment_time 2", "-reset_timestamps 1",
+		"-c:a flac", "-f segment", "-segment_time 2", "-reset_timestamps 1",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("args por pista sin %q: %s", want, joined)
@@ -667,5 +669,41 @@ func TestLoadSegmentListDurationsIgnoresNonFiniteValues(t *testing.T) {
 	got := loadSegmentListDurations(dir)
 	if len(got) != 1 || got[filepath.Join(dir, "seg-00000.mkv")] != 2500*time.Millisecond {
 		t.Fatalf("loadSegmentListDurations = %v, quiero solo seg-00000.mkv=2.5s", got)
+	}
+}
+
+func TestPruneLogsOnlyWhenDebugEnabled(t *testing.T) {
+	runCase := func(debugVal string) string {
+		t.Setenv("RESSY_DEBUG", debugVal)
+		dir := t.TempDir()
+		runDir := filepath.Join(dir, "run-1")
+		if err := os.MkdirAll(runDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		segPath := filepath.Join(runDir, "seg-00000.mkv")
+		if err := os.WriteFile(segPath, []byte("vid"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().Add(-10 * time.Minute)
+		_ = os.Chtimes(segPath, old, old)
+		m := NewManager(Config{SegmentsDir: dir, SegmentSeconds: 2, Retention: 30 * time.Second})
+		m.runDir = runDir
+		m.start = old
+		m.stopped = true
+		m.durations[segPath] = 2 * time.Second
+		var buf bytes.Buffer
+		prevOut := log.Writer()
+		log.SetOutput(&buf)
+		defer log.SetOutput(prevOut)
+		if err := m.Prune(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+	if out := runCase(""); strings.Contains(out, "podado") {
+		t.Fatalf("sin RESSY_DEBUG no debe loguear podas: %q", out)
+	}
+	if out := runCase("1"); !strings.Contains(out, "segmento podado seg-00000.mkv") {
+		t.Fatalf("con RESSY_DEBUG=1 debe loguear poda: %q", out)
 	}
 }
