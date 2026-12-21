@@ -346,6 +346,12 @@ func candidateDumpEnabled() bool {
 	return strings.TrimSpace(os.Getenv("RESSY_DUMP_CANDIDATES")) != ""
 }
 
+// acceptedDumpEnabled indica si el volcado opt-in de enunciados aceptados
+// (que disparan un clip) está activo (env RESSY_DUMP_ACCEPTED no vacío).
+func acceptedDumpEnabled() bool {
+	return strings.TrimSpace(os.Getenv("RESSY_DUMP_ACCEPTED")) != ""
+}
+
 // candidateDumpDir resuelve el directorio de volcados: caché de usuario, con
 // fallback a temporales si os.UserCacheDir no está disponible.
 func candidateDumpDir() string {
@@ -444,11 +450,14 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 // runWithWake es el cuerpo de Run con la detección de wake inyectable para
 // pruebas (evita variables globales mutables).
 func runWithWake(ctx context.Context, frames <-chan []int16, tr Transcriber, wakeFn func([]int16) (int, float64, bool, float64, int), onUtterance func(end time.Time, transcript string)) {
-	// Gate de volcado leído una sola vez por Run (no por enunciado). Los
-	// aceptados se guardan siempre (S5); los rechazados solo con el opt-in
-	// RESSY_DUMP_CANDIDATES.
+	// Gates de volcado leídos una sola vez por Run (opt-in explícito: nunca
+	// se persiste audio del micrófono sin RESSY_DUMP_CANDIDATES o RESSY_DUMP_ACCEPTED).
 	dumpEnabled := candidateDumpEnabled()
-	dumpDir := candidateDumpDir()
+	dumpAccepted := dumpEnabled || acceptedDumpEnabled()
+	dumpDir := ""
+	if dumpAccepted {
+		dumpDir = candidateDumpDir()
+	}
 	var dumpErrOnce sync.Once
 	logDumpErr := func(err error) {
 		dumpErrOnce.Do(func() { log.Printf("dump de candidatos: %v", err) })
@@ -617,7 +626,7 @@ func runWithWake(ctx context.Context, frames <-chan []int16, tr Transcriber, wak
 							outcome = "reject"
 						}
 					}
-					if outcome == "accept" || dumpEnabled {
+					if (outcome == "accept" && dumpAccepted) || dumpEnabled {
 						name := candidateDumpFilename(time.Now(), outcome, wakeDist, wakeOffMs)
 						if err := dumpCandidateAudio(dumpDir, samples, DefaultSampleRate, name); err != nil {
 							logDumpErr(err)

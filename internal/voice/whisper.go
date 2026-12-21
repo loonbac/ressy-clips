@@ -74,28 +74,33 @@ func writeWAV(samples []int16, sampleRate int) []byte {
 }
 
 func (w *WhisperTranscriber) args(wavPath, prefix, prompt, model string) []string {
+	return w.argsWithVAD(wavPath, prefix, prompt, model, w.vadModel())
+}
+
+func (w *WhisperTranscriber) argsWithVAD(wavPath, prefix, prompt, model, vadPath string) []string {
 	args := []string{"-m", model, "-f", wavPath, "-l", w.Lang, "-t", "2", "-nt", "-np", "-otxt", "-of", prefix}
 	if prompt != "" {
 		args = append(args, "--prompt", prompt)
 	}
-	if vad := w.vadModel(); vad != "" {
-		args = append(args, "--vad", "-vm", vad, "-vt", "0.50", "-vspd", "250", "-vsd", "100", "-vp", "30")
+	if vadPath != "" {
+		args = append(args, "--vad", "-vm", vadPath, "-vt", "0.50", "-vspd", "250", "-vsd", "100", "-vp", "30")
 	}
 	return args
 }
 
-// vadModel elige el modelo Silero VAD si ya está en disco; si falta, omite los
-// flags VAD sin fallar (whisper-cli funciona sin VAD).
+// vadModel devuelve la ruta del modelo Silero VAD si es un archivo regular no
+// vacío. Si VADModel viene configurado explícitamente, solo se usa esa ruta
+// (no cae al default si falta).
 func (w *WhisperTranscriber) vadModel() string {
-	candidates := []string{w.VADModel, DefaultVADModelPath()}
-	for _, path := range candidates {
-		if path != "" {
-			if _, err := os.Stat(path); err == nil {
-				return path
-			}
-		}
+	path := w.VADModel
+	if path == "" {
+		path = DefaultVADModelPath()
 	}
-	return ""
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return ""
+	}
+	return path
 }
 
 // Transcribe escribe el enunciado como WAV temporal y ejecuta whisper-cli
@@ -169,10 +174,19 @@ func (w *WhisperTranscriber) transcribe(ctx context.Context, samples []int16, sa
 		return "", err
 	}
 	prefix := filepath.Join(dir, "utt")
-	args := w.args(wavPath, prefix, prompt, model)
+	vadPath := w.vadModel()
+	args := w.argsWithVAD(wavPath, prefix, prompt, model, vadPath)
 	cmd := exec.CommandContext(ctx, w.Bin, args...)
 	cmd.Env = whisperEnv(os.Environ())
 	out, err := cmd.CombinedOutput()
+	if err != nil && vadPath != "" && ctx.Err() == nil {
+		// Respaldo si el binario whisper-cli no soporta --vad o el archivo VAD
+		// está dañado: reintenta una vez sin flags VAD.
+		args = w.argsWithVAD(wavPath, prefix, prompt, model, "")
+		cmd = exec.CommandContext(ctx, w.Bin, args...)
+		cmd.Env = whisperEnv(os.Environ())
+		out, err = cmd.CombinedOutput()
+	}
 	if err != nil {
 		return "", fmt.Errorf("whisper-cli: %w: %s", err, strings.TrimSpace(string(out)))
 	}

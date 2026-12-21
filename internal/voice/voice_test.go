@@ -839,15 +839,24 @@ func TestRunAlwaysAppliesAcousticFiltersEvenWithWake(t *testing.T) {
 	}
 }
 
-func TestRunAlwaysDumpsAcceptedUtteranceWAV(t *testing.T) {
-	// S5: sin RESSY_DUMP_CANDIDATES, un enunciado aceptado guarda su WAV en
-	// <XDG_CACHE_HOME>/ressy-clips/candidates con etiqueta accept.
+func TestRunDumpsAcceptedUtteranceWAVWhenOptedIn(t *testing.T) {
+	// Sin opt-in no se escribe audio del micrófono a disco.
+	cacheNoOpt := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheNoOpt)
+	t.Setenv("RESSY_DUMP_CANDIDATES", "")
+	t.Setenv("RESSY_DUMP_ACCEPTED", "")
+	ct := confirmFake{primary: "Ressy, clipea esto.", neutral: "Recyclipea esto.", noPrompt: "Recyclepea esto."}
+	if called, _ := runOneUtterance(t, ct, speechLikeFrames(t)); !called {
+		t.Fatal("el enunciado debía aceptarse")
+	}
+	if entries, err := os.ReadDir(filepath.Join(cacheNoOpt, "ressy-clips", "candidates")); err == nil && len(entries) > 0 {
+		t.Fatalf("sin opt-in no debe escribir WAVs: %v", entries)
+	}
+	// Con RESSY_DUMP_ACCEPTED=1 se guarda el WAV aceptado con etiqueta accept.
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
-	t.Setenv("RESSY_DUMP_CANDIDATES", "")
-	ct := confirmFake{primary: "Ressy, clipea esto.", neutral: "Recyclipea esto.", noPrompt: "Recyclepea esto."}
-	called, _ := runOneUtterance(t, ct, speechLikeFrames(t))
-	if !called {
+	t.Setenv("RESSY_DUMP_ACCEPTED", "1")
+	if called, _ := runOneUtterance(t, ct, speechLikeFrames(t)); !called {
 		t.Fatal("el enunciado debía aceptarse")
 	}
 	dir := filepath.Join(cache, "ressy-clips", "candidates")
