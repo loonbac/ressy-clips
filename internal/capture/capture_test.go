@@ -610,3 +610,46 @@ func TestPruneEvictsRemovedSegmentsFromDurationsCache(t *testing.T) {
 		t.Fatalf("v1 retenido debe seguir en m.durations")
 	}
 }
+
+func TestRecorderArgsForGPUScreenRecorder(t *testing.T) {
+	m := NewManager(Config{
+		RecorderBin: "gpu-screen-recorder",
+		Output:      "DP-2",
+		Framerate:   60,
+		BitrateBps:  12_000_000,
+	})
+	joined := strings.Join(m.recorderArgs(), " ")
+	for _, want := range []string{
+		"-w DP-2", "-f 60", "-c mkv", "-k h264",
+		"-fm cfr", "-bm cbr", "-q 12000", "-keyint 0.5", "-encoder gpu",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("args GSR sin %q: %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, " -o ") {
+		t.Fatalf("args GSR no debe llevar -o (debe emitir a stdout): %s", joined)
+	}
+	mDefaultOut := NewManager(Config{RecorderBin: "/usr/bin/gpu-screen-recorder", Framerate: 60, BitrateBps: 12_000_000})
+	if !strings.Contains(strings.Join(mDefaultOut.recorderArgs(), " "), "-w screen") {
+		t.Fatalf("sin Output debe usar -w screen: %v", mDefaultOut.recorderArgs())
+	}
+}
+
+func TestResolveRecorderBin(t *testing.T) {
+	if got := resolveRecorderBin("wf-recorder", func() bool { return true }); got != "wf-recorder" {
+		t.Fatalf("explícito wf-recorder = %q, quiero wf-recorder", got)
+	}
+	if got := resolveRecorderBin("gpu-screen-recorder", func() bool { return false }); got != "gpu-screen-recorder" {
+		t.Fatalf("explícito gpu-screen-recorder = %q, quiero gpu-screen-recorder", got)
+	}
+	if got := resolveRecorderBin("auto", func() bool { return true }); got != "gpu-screen-recorder" {
+		t.Fatalf("auto con GSR disponible = %q, quiero gpu-screen-recorder", got)
+	}
+	if got := resolveRecorderBin("auto", func() bool { return false }); got != "wf-recorder" {
+		t.Fatalf("auto sin GSR disponible = %q, quiero wf-recorder", got)
+	}
+	if got := resolveRecorderBin("", func() bool { return true }); got != "gpu-screen-recorder" {
+		t.Fatalf("vacío con GSR disponible = %q, quiero gpu-screen-recorder", got)
+	}
+}

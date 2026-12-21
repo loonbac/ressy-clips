@@ -188,7 +188,70 @@ func NewManager(cfg Config) *Manager {
 	return &Manager{cfg: cfg, durations: map[string]time.Duration{}, byIndex: map[int]time.Duration{}, fatal: make(chan struct{})}
 }
 
+// isGSRBin dice si el binario configurado es gpu-screen-recorder.
+func isGSRBin(bin string) bool {
+	return filepath.Base(bin) == "gpu-screen-recorder"
+}
+
+// ResolveRecorderBin elige el grabador de pantalla efectivo. Con "auto" o vacío
+// prefiere gpu-screen-recorder (captura zero-copy en VRAM → NVENC) cuando tanto
+// el binario como el wrapper KMS privilegiado (/run/wrappers/bin/gsr-kms-server)
+// están presentes; en caso contrario cae a wf-recorder.
+func ResolveRecorderBin(configured string) string {
+	return resolveRecorderBin(configured, canUseGSR)
+}
+
+func resolveRecorderBin(configured string, gsrAvailable func() bool) string {
+	c := strings.TrimSpace(configured)
+	if c != "" && c != "auto" {
+		return c
+	}
+	if gsrAvailable != nil && gsrAvailable() {
+		return "gpu-screen-recorder"
+	}
+	return "wf-recorder"
+}
+
+func canUseGSR() bool {
+	if _, err := exec.LookPath("gpu-screen-recorder"); err != nil {
+		return false
+	}
+	// En NixOS, programs.gpu-screen-recorder.enable = true instala el wrapper
+	// con cap_sys_admin+ep en /run/wrappers/bin/gsr-kms-server. Sin él,
+	// gpu-screen-recorder pediría autenticación interactiva en /dev/tty y
+	// fallaría en un daemon systemd.
+	info, err := os.Stat("/run/wrappers/bin/gsr-kms-server")
+	return err == nil && !info.IsDir()
+}
+
 func (m *Manager) recorderArgs() []string {
+	if isGSRBin(m.cfg.RecorderBin) {
+		target := m.cfg.Output
+		if target == "" {
+			target = "screen"
+		}
+		fps := m.cfg.Framerate
+		if fps <= 0 {
+			fps = 60
+		}
+		kbps := m.cfg.BitrateBps / 1000
+		if kbps <= 0 {
+			kbps = 12000
+		}
+		// Sin -o: gpu-screen-recorder escribe el flujo Matroska en stdout
+		// (pipe hacia el segmentador ffmpeg -c:v copy).
+		return []string{
+			"-w", target,
+			"-f", strconv.Itoa(fps),
+			"-c", "mkv",
+			"-k", "h264",
+			"-fm", "cfr",
+			"-bm", "cbr",
+			"-q", strconv.Itoa(kbps),
+			"-keyint", "0.5",
+			"-encoder", "gpu",
+		}
+	}
 	gop := m.cfg.Framerate / 2 // keyframe cada ~0,5 s: corte de clip preciso
 	if gop < 1 {
 		gop = 1

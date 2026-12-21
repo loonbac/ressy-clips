@@ -32,6 +32,9 @@
             nativeBuildInputs = [ pkgs.makeWrapper ];
 
             # Dependencias de runtime: el binario las busca en el PATH.
+            # gpu-screen-recorder va en --suffix para que /run/wrappers/bin/gsr-kms-server
+            # (con cap_sys_admin+ep cuando programs.gpu-screen-recorder.enable = true)
+            # tenga prioridad sobre el store sin privilegios.
             postInstall = ''
               wrapProgram $out/bin/ressy-clips \
                 --prefix PATH : ${pkgs.lib.makeBinPath [
@@ -39,6 +42,9 @@
                   whisperCpp
                   pkgs.ffmpeg
                   pkgs.pipewire
+                ]} \
+                --suffix PATH : ${pkgs.lib.makeBinPath [
+                  pkgs.gpu-screen-recorder
                 ]}
             '';
 
