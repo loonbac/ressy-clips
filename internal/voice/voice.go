@@ -364,7 +364,9 @@ func candidateDumpDir() string {
 // candidateDumpFilename arma el nombre del WAV: solo timestamp, resultado y
 // números (distancia/offset), sin texto transcrito.
 func candidateDumpFilename(ts time.Time, outcome string, dist float64, offsetMs int) string {
-	if outcome != "accept" && outcome != "reject" {
+	switch outcome {
+	case "accept", "reject", "filter_tonal", "filter_unvoiced", "filter_impulsive":
+	default:
 		outcome = "reject"
 	}
 	return ts.Format("20060102-150405.000") + "_" + outcome +
@@ -498,23 +500,34 @@ func runWithWake(ctx context.Context, frames <-chan []int16, tr Transcriber, wak
 				if wake {
 					log.Printf("wake confirmado (offset %d ms, distancia %.1f, plateau=%.1f, width28=%d, escaneo %d ms)", wakeOffMs, wakeDist, plateauMean, width28, wakeScanMs)
 				}
+				dumpFilteredWake := func(label string) {
+					if dumpEnabled && wake {
+						name := candidateDumpFilename(time.Now(), label, wakeDist, wakeOffMs)
+						if err := dumpCandidateAudio(dumpDir, samples, DefaultSampleRate, name); err != nil {
+							logDumpErr(err)
+						}
+					}
+				}
 				if isTonal(samples) {
 					// Tarareo/canto sin palabras: ni se transcribe (con prompt,
 					// whisper alucinaba «Ressy, clipea un minuto» sobre la melodía).
 					// Se aplica siempre, incluso con wake=true: un falso positivo
 					// del DTW no debe saltarse los filtros acústicos.
+					dumpFilteredWake("filter_tonal")
 					log.Printf("descartado: tono sostenido (tarareo/música), no es voz")
 					return
 				}
 				if !hasVoicedStructure(samples) {
 					// Carraspera/tos/ruido aperiódico: sin frames con pitch no hay
 					// voz que transcribir (el prompt inventaba la orden igual).
+					dumpFilteredWake("filter_unvoiced")
 					log.Printf("descartado: sin estructura de voz (ruido/carraspera)")
 					return
 				}
 				if !hasSyllableStructure(samples) {
 					// Una sola ráfaga (carraspera con algo de voicing, golpe,
 					// aplauso): una orden hablada tiene varios núcleos silábicos.
+					dumpFilteredWake("filter_impulsive")
 					log.Printf("descartado: sin estructura silábica (sonido impulsivo)")
 					return
 				}

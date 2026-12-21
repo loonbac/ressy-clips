@@ -48,7 +48,7 @@ func isTonal(samples []int16) bool {
 func hasVoicedStructure(samples []int16) bool {
 	const (
 		frameSize    = FrameSamples
-		activeRMSMin = 0.003
+		activeRMSMin = 0.0015
 		minVoiced    = 5
 		minFraction  = 0.15
 	)
@@ -70,14 +70,22 @@ func hasVoicedStructure(samples []int16) bool {
 			continue
 		}
 		active++
+		// Autocorrelación normalizada por la energía de los tramos solapados
+		// (corr / sqrt(e1*e2)): dividir por la energía total del frame sesgaba
+		// por (N-lag)/N e impedía detectar voz grave (90-130 Hz, lag 123-177).
 		best := 0.0
 		for lag := 40; lag <= 240; lag++ {
-			var corr float64
+			var corr, e1, e2 float64
 			for j := 0; j+lag < len(centered); j++ {
-				corr += centered[j] * centered[j+lag]
+				a, b := centered[j], centered[j+lag]
+				corr += a * b
+				e1 += a * a
+				e2 += b * b
 			}
-			if v := corr / energy; v > best {
-				best = v
+			if e1 > 0 && e2 > 0 {
+				if v := corr / math.Sqrt(e1*e2); v > best {
+					best = v
+				}
 			}
 		}
 		if best > 0.6 {
