@@ -43,7 +43,6 @@ type ConfirmTranscriber interface {
 
 const (
 	wakeConfirmMaxDist = 28.0
-	nearMissMaxDist    = 26.0
 	wakeFastPathMaxMs  = 1500
 	// fastPlateauMax y fastWidth28Min exigen que el valle de distancia del
 	// wake sea sostenido (no un dip estrecho). Medido sobre grabaciones
@@ -198,8 +197,10 @@ func fastAccept(primary, neutral, noPrompt string, dist float64, wakeOffsetMs in
 // valle acústico sostenido (plateauMean/width28), texto primario con orden
 // estricta (verbo de clip + nombre o «saca», y texto puro) y verbo de clip en
 // al menos una pasada sin sesgo (neutra o sin prompt). Ruta de auditoría:
-// distancia <26 y AMBOS verificadores parsean con la misma duración que el
-// primario. Devuelve el texto confirmado o "" si no se confirma.
+// AMBOS verificadores parsean con la misma duración que el primario, sin
+// veto duro de DTW (una orden real confirmada sin sesgo se acepta aunque el
+// wake falle o la distancia sea alta; la confirmación sin sesgo es la que
+// filtra alucinaciones). Devuelve el texto confirmado o "" si no se confirma.
 func confirmOrder(primaryText, neutralText, noPromptText string, wakeDist float64, wake bool, wakeOffsetMs int, plateauMean float64, width28 int, def, max time.Duration) string {
 	primary, err := grammar.Parse(primaryText, def, max)
 	if err != nil {
@@ -210,7 +211,7 @@ func confirmOrder(primaryText, neutralText, noPromptText string, wakeDist float6
 	}
 	neutral, nErr := grammar.Parse(neutralText, def, max)
 	noPrompt, npErr := grammar.Parse(noPromptText, def, max)
-	if wakeDist < nearMissMaxDist && nErr == nil && npErr == nil &&
+	if nErr == nil && npErr == nil &&
 		neutral.Duration == primary.Duration && noPrompt.Duration == primary.Duration {
 		return primaryText
 	}
@@ -437,12 +438,17 @@ func dumpCandidateAudio(dir string, samples []int16, sampleRate int, filename st
 // instante de fin del enunciado (no el de fin de la transcripción): la ventana
 // del clip debe cerrar cuando el usuario deja de hablar.
 func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance func(end time.Time, transcript string)) {
-	// Gate de volcado leído una sola vez por Run (no por enunciado).
+	runWithWake(ctx, frames, tr, wakeOffset, onUtterance)
+}
+
+// runWithWake es el cuerpo de Run con la detección de wake inyectable para
+// pruebas (evita variables globales mutables).
+func runWithWake(ctx context.Context, frames <-chan []int16, tr Transcriber, wakeFn func([]int16) (int, float64, bool, float64, int), onUtterance func(end time.Time, transcript string)) {
+	// Gate de volcado leído una sola vez por Run (no por enunciado). Los
+	// aceptados se guardan siempre (S5); los rechazados solo con el opt-in
+	// RESSY_DUMP_CANDIDATES.
 	dumpEnabled := candidateDumpEnabled()
-	dumpDir := ""
-	if dumpEnabled {
-		dumpDir = candidateDumpDir()
-	}
+	dumpDir := candidateDumpDir()
 	var dumpErrOnce sync.Once
 	logDumpErr := func(err error) {
 		dumpErrOnce.Do(func() { log.Printf("dump de candidatos: %v", err) })
@@ -470,7 +476,7 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 				// los gates de promedio no castigan el resto (p. ej. tarareo
 				// antes de la orden en el mismo segmento).
 				wakeStart := time.Now()
-				wakeOff, wakeDist, wake, plateauMean, width28 := wakeOffset(samples)
+				wakeOff, wakeDist, wake, plateauMean, width28 := wakeFn(samples)
 				wakeOffMs := wakeOff * 1000 / DefaultSampleRate
 				if !wake && len(samples) > 4*DefaultSampleRate {
 					// Enunciado largo sin la palabra (TV/ambient continuo): una
@@ -483,19 +489,21 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 				if wake {
 					log.Printf("wake confirmado (offset %d ms, distancia %.1f, plateau=%.1f, width28=%d, escaneo %d ms)", wakeOffMs, wakeDist, plateauMean, width28, wakeScanMs)
 				}
-				if !wake && isTonal(samples) {
+				if isTonal(samples) {
 					// Tarareo/canto sin palabras: ni se transcribe (con prompt,
 					// whisper alucinaba «Ressy, clipea un minuto» sobre la melodía).
+					// Se aplica siempre, incluso con wake=true: un falso positivo
+					// del DTW no debe saltarse los filtros acústicos.
 					log.Printf("descartado: tono sostenido (tarareo/música), no es voz")
 					return
 				}
-				if !wake && !hasVoicedStructure(samples) {
+				if !hasVoicedStructure(samples) {
 					// Carraspera/tos/ruido aperiódico: sin frames con pitch no hay
 					// voz que transcribir (el prompt inventaba la orden igual).
 					log.Printf("descartado: sin estructura de voz (ruido/carraspera)")
 					return
 				}
-				if !wake && !hasSyllableStructure(samples) {
+				if !hasSyllableStructure(samples) {
 					// Una sola ráfaga (carraspera con algo de voicing, golpe,
 					// aplauso): una orden hablada tiene varios núcleos silábicos.
 					log.Printf("descartado: sin estructura silábica (sonido impulsivo)")
@@ -609,7 +617,7 @@ func Run(ctx context.Context, frames <-chan []int16, tr Transcriber, onUtterance
 							outcome = "reject"
 						}
 					}
-					if dumpEnabled {
+					if outcome == "accept" || dumpEnabled {
 						name := candidateDumpFilename(time.Now(), outcome, wakeDist, wakeOffMs)
 						if err := dumpCandidateAudio(dumpDir, samples, DefaultSampleRate, name); err != nil {
 							logDumpErr(err)

@@ -20,14 +20,16 @@ type WhisperTranscriber struct {
 	Bin          string
 	Model        string
 	ConfirmModel string // modelo para pasadas de confirmación; vacío = small por defecto si existe, si no el principal
+	VADModel     string // modelo Silero VAD de whisper-cli; vacío = DefaultVADModelPath() si existe
 	Lang         string
 	Prompt       string
 	Timeout      time.Duration
 }
 
-// DefaultPrompt sesga al decodificador hacia el vocabulario de órdenes: con la
-// voz deformada (p. ej. riéndose), whisper tiende a nombres conocidos.
-const DefaultPrompt = "Ressy, clipea esto. Ressy, saca un clip. Ressy, clipea cuarenta segundos. Ressy, clipea un minuto."
+// DefaultPrompt sesga al decodificador hacia el vocabulario mínimo de órdenes:
+// suficiente para la palabra de activación y el verbo de clip sin inducir
+// alucinaciones de frases completas sobre audio ambiguo.
+const DefaultPrompt = "Ressy, clipea, clip."
 
 // NewWhisperTranscriber valida binario y modelo antes de arrancar nada.
 func NewWhisperTranscriber(bin, model, lang string, timeout time.Duration) (*WhisperTranscriber, error) {
@@ -46,7 +48,7 @@ func NewWhisperTranscriber(bin, model, lang string, timeout time.Duration) (*Whi
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	return &WhisperTranscriber{Bin: bin, Model: model, ConfirmModel: DefaultSmallModelPath(), Lang: lang, Prompt: DefaultPrompt, Timeout: timeout}, nil
+	return &WhisperTranscriber{Bin: bin, Model: model, ConfirmModel: DefaultSmallModelPath(), VADModel: DefaultVADModelPath(), Lang: lang, Prompt: DefaultPrompt, Timeout: timeout}, nil
 }
 
 func writeWAV(samples []int16, sampleRate int) []byte {
@@ -76,7 +78,24 @@ func (w *WhisperTranscriber) args(wavPath, prefix, prompt, model string) []strin
 	if prompt != "" {
 		args = append(args, "--prompt", prompt)
 	}
+	if vad := w.vadModel(); vad != "" {
+		args = append(args, "--vad", "-vm", vad, "-vt", "0.50", "-vspd", "250", "-vsd", "100", "-vp", "30")
+	}
 	return args
+}
+
+// vadModel elige el modelo Silero VAD si ya está en disco; si falta, omite los
+// flags VAD sin fallar (whisper-cli funciona sin VAD).
+func (w *WhisperTranscriber) vadModel() string {
+	candidates := []string{w.VADModel, DefaultVADModelPath()}
+	for _, path := range candidates {
+		if path != "" {
+			if _, err := os.Stat(path); err == nil {
+				return path
+			}
+		}
+	}
+	return ""
 }
 
 // Transcribe escribe el enunciado como WAV temporal y ejecuta whisper-cli
