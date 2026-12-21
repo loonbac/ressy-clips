@@ -490,3 +490,182 @@ func TestManagerRestartCreatesFreshRunDir(t *testing.T) {
 		t.Fatalf("dir de segmentos perdido: %v", err)
 	}
 }
+
+func TestVideoAndAudioArgsIncludeSegmentListCSV(t *testing.T) {
+	m := NewManager(Config{
+		SegmentSeconds: 2,
+		MonitorSource:  "mon",
+		MicSource:      "mic",
+		AudioTracks: []AudioTrackConfig{
+			{Name: "escritorio", Source: "ressy_escritorio.monitor"},
+			{Name: "micro", Source: "mic"},
+		},
+	})
+	vJoined := strings.Join(m.videoArgs("/tmp/run/seg-%05d.mkv"), " ")
+	for _, want := range []string{"-segment_list /tmp/run/seg-video.csv", "-segment_list_type csv", "-segment_list_size"} {
+		if !strings.Contains(vJoined, want) {
+			t.Fatalf("videoArgs sin %q: %s", want, vJoined)
+		}
+	}
+	aJoined := strings.Join(m.audioArgs("/tmp/run"), " ")
+	for _, want := range []string{
+		"-segment_list /tmp/run/seg-audio-escritorio.csv",
+		"-segment_list /tmp/run/seg-audio-micro.csv",
+		"-segment_list_type csv",
+		"-segment_list_size",
+	} {
+		if !strings.Contains(aJoined, want) {
+			t.Fatalf("audioArgs sin %q: %s", want, aJoined)
+		}
+	}
+	mLegacy := NewManager(Config{SegmentSeconds: 2, MonitorSource: "mon", MicSource: "mic"})
+	lJoined := strings.Join(mLegacy.audioArgs("/tmp/run"), " ")
+	if !strings.Contains(lJoined, "-segment_list /tmp/run/seg-audio.csv") {
+		t.Fatalf("audioArgs legacy sin segment_list: %s", lJoined)
+	}
+}
+
+func TestSegmentsReadsDurationsFromCSVWithoutFFProbe(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
+	v0 := filepath.Join(dir, "seg-00000.mkv")
+	v1 := filepath.Join(dir, "seg-00001.mkv") // abierto (running=true)
+	a0 := filepath.Join(dir, "seg-audio-micro-00000.mka")
+	a1 := filepath.Join(dir, "seg-audio-micro-00001.mka")
+	a2 := filepath.Join(dir, "seg-audio-micro-00002.mka") // abierto (running=true)
+	for _, p := range []string{v0, v1, a0, a1, a2} {
+		os.WriteFile(p, []byte("x"), 0o644)
+	}
+	os.Chtimes(v0, base.Add(4*time.Second), base.Add(4*time.Second))
+	os.Chtimes(a0, base.Add(2*time.Second), base.Add(2*time.Second))
+	os.Chtimes(a1, base.Add(4*time.Second), base.Add(4*time.Second))
+	os.Chtimes(a2, base.Add(5*time.Second), base.Add(5*time.Second))
+
+	os.WriteFile(filepath.Join(dir, "seg-video.csv"), []byte("seg-00000.mkv,0.000000,4.000000\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "seg-audio-micro.csv"), []byte(
+		"seg-audio-micro-00000.mka,0.000000,2.000000\n"+
+			"seg-audio-micro-00001.mka,2.000000,4.000000\n",
+	), 0o644)
+
+	m := NewManager(Config{
+		SegmentsDir: dir,
+		FFProbeBin:  "ffprobe-inexistente-no-debe-llamarse",
+		AudioTracks: []AudioTrackConfig{{Name: "micro", Source: "mic"}},
+	})
+	m.runDir = dir
+	m.start = base
+	m.nowFn = func() time.Time { return base.Add(5 * time.Second) }
+
+	segs, err := m.Segments(context.Background())
+	if err != nil {
+		t.Fatalf("Segments: %v", err)
+	}
+	if len(segs) != 1 {
+		t.Fatalf("segs = %d, quiero 1 (v0 cerrado)", len(segs))
+	}
+	if segs[0].Duration != 4*time.Second {
+		t.Fatalf("v0 duration = %v, quiero 4s", segs[0].Duration)
+	}
+	if len(segs[0].Tracks) != 1 || !segs[0].Tracks[0].Covered || len(segs[0].Tracks[0].Paths) != 2 {
+		t.Fatalf("tracks = %+v, quiero micro cubierto con 2 segmentos", segs[0].Tracks)
+	}
+	// El segmento abierto a2 no debe haberse cacheado en m.durations.
+	if _, cached := m.durations[a2]; cached {
+		t.Fatalf("segmento de audio abierto %s no debe cachearse en durations", a2)
+	}
+}
+
+func TestPruneEvictsRemovedSegmentsFromDurationsCache(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	start := now.Add(-10 * time.Minute)
+	m := NewManager(Config{SegmentsDir: dir, Retention: 5 * time.Minute})
+	m.runDir = dir
+	m.start = start
+	m.stopped = true
+
+	v0 := filepath.Join(dir, "seg-00000.mkv")
+	v1 := filepath.Join(dir, "seg-00001.mkv")
+	a0 := filepath.Join(dir, "seg-audio-00000.mka")
+	for _, p := range []string{v0, v1, a0} {
+		os.WriteFile(p, []byte("x"), 0o644)
+	}
+	m.durations[v0] = 2 * time.Minute
+	m.durations[v1] = 6 * time.Minute
+	m.durations[a0] = 2 * time.Minute
+	os.Chtimes(v0, start.Add(2*time.Minute), start.Add(2*time.Minute))
+	os.Chtimes(v1, start.Add(8*time.Minute), start.Add(8*time.Minute))
+	os.Chtimes(a0, start.Add(2*time.Minute), start.Add(2*time.Minute))
+
+	if err := m.Prune(context.Background()); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if _, ok := m.durations[v0]; ok {
+		t.Fatalf("v0 podado debe salir de m.durations")
+	}
+	if _, ok := m.durations[a0]; ok {
+		t.Fatalf("a0 podado debe salir de m.durations")
+	}
+	if _, ok := m.durations[v1]; !ok {
+		t.Fatalf("v1 retenido debe seguir en m.durations")
+	}
+}
+
+func TestRecorderArgsForGPUScreenRecorder(t *testing.T) {
+	m := NewManager(Config{
+		RecorderBin: "gpu-screen-recorder",
+		Output:      "DP-2",
+		Framerate:   60,
+		BitrateBps:  12_000_000,
+	})
+	joined := strings.Join(m.recorderArgs(), " ")
+	for _, want := range []string{
+		"-w DP-2", "-f 60", "-c mkv", "-k h264",
+		"-fm cfr", "-bm cbr", "-q 12000", "-keyint 0.5", "-encoder gpu",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("args GSR sin %q: %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, " -o ") {
+		t.Fatalf("args GSR no debe llevar -o (debe emitir a stdout): %s", joined)
+	}
+	mDefaultOut := NewManager(Config{RecorderBin: "/usr/bin/gpu-screen-recorder", Framerate: 60, BitrateBps: 12_000_000})
+	if !strings.Contains(strings.Join(mDefaultOut.recorderArgs(), " "), "-w screen") {
+		t.Fatalf("sin Output debe usar -w screen: %v", mDefaultOut.recorderArgs())
+	}
+}
+
+func TestResolveRecorderBin(t *testing.T) {
+	if got := resolveRecorderBin("wf-recorder", func() bool { return true }); got != "wf-recorder" {
+		t.Fatalf("explícito wf-recorder = %q, quiero wf-recorder", got)
+	}
+	if got := resolveRecorderBin("gpu-screen-recorder", func() bool { return false }); got != "gpu-screen-recorder" {
+		t.Fatalf("explícito gpu-screen-recorder = %q, quiero gpu-screen-recorder", got)
+	}
+	if got := resolveRecorderBin("auto", func() bool { return true }); got != "gpu-screen-recorder" {
+		t.Fatalf("auto con GSR disponible = %q, quiero gpu-screen-recorder", got)
+	}
+	if got := resolveRecorderBin("auto", func() bool { return false }); got != "wf-recorder" {
+		t.Fatalf("auto sin GSR disponible = %q, quiero wf-recorder", got)
+	}
+	if got := resolveRecorderBin("", func() bool { return true }); got != "gpu-screen-recorder" {
+		t.Fatalf("vacío con GSR disponible = %q, quiero gpu-screen-recorder", got)
+	}
+}
+
+func TestLoadSegmentListDurationsIgnoresNonFiniteValues(t *testing.T) {
+	dir := t.TempDir()
+	csv := strings.Join([]string{
+		"seg-00000.mkv,0.0,2.5",
+		"seg-00001.mkv,NaN,2.0",
+		"seg-00002.mkv,0.0,+Inf",
+		"seg-00003.mkv,-Inf,1.0",
+		"seg-00004.mkv,5.0,2.0",
+	}, "\n") + "\n"
+	os.WriteFile(filepath.Join(dir, "seg-video.csv"), []byte(csv), 0o644)
+	got := loadSegmentListDurations(dir)
+	if len(got) != 1 || got[filepath.Join(dir, "seg-00000.mkv")] != 2500*time.Millisecond {
+		t.Fatalf("loadSegmentListDurations = %v, quiero solo seg-00000.mkv=2.5s", got)
+	}
+}

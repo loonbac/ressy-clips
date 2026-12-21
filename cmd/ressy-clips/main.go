@@ -58,7 +58,7 @@ func main() {
 		log.Fatalf("configuración: %v", cfgErr)
 	}
 	_ = flag.String("config", cfgPath, "archivo de configuración (la TUI lo escribe; los flags mandan)")
-	recorderBin := flag.String("recorder-bin", cfg.RecorderBin, "grabador de pantalla (wlr-screencopy)")
+	recorderBin := flag.String("recorder-bin", cfg.RecorderBin, "grabador de pantalla (auto, gpu-screen-recorder o wf-recorder)")
 	ffmpegBin := flag.String("ffmpeg-bin", cfg.FFmpegBin, "ffmpeg")
 	ffprobeBin := flag.String("ffprobe-bin", cfg.FFProbeBin, "ffprobe")
 	niriBin := flag.String("niri-bin", cfg.NiriBin, "binario de niri para autodetectar la salida landscape")
@@ -143,7 +143,7 @@ func main() {
 			defer audioRouter.Stop()
 		}
 		mgr = capture.NewManager(capture.Config{
-			RecorderBin: *recorderBin, FFmpegBin: *ffmpegBin, FFProbeBin: *ffprobeBin,
+			RecorderBin: capture.ResolveRecorderBin(*recorderBin), FFmpegBin: *ffmpegBin, FFProbeBin: *ffprobeBin,
 			Output: *output, MonitorSource: *monitor, MicSource: *mic,
 			Framerate: *framerate, BitrateBps: *bitrateMbps * 1_000_000,
 			SegmentSeconds: *segmentSecs, Retention: time.Duration(*retentionMin) * time.Minute,

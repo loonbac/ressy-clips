@@ -52,7 +52,7 @@ func Defaults() Config {
 	return Config{
 		Backend:            "wf",
 		DRIDevice:          "/dev/dri/card1",
-		RecorderBin:        "wf-recorder",
+		RecorderBin:        "auto",
 		FFmpegBin:          "ffmpeg",
 		FFProbeBin:         "ffprobe",
 		NiriBin:            "niri",

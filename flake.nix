@@ -20,6 +20,7 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          whisperCpp = pkgs.whisper-cpp.override { vulkanSupport = true; };
         in
         {
           default = pkgs.buildGoModule {
@@ -31,13 +32,19 @@
             nativeBuildInputs = [ pkgs.makeWrapper ];
 
             # Dependencias de runtime: el binario las busca en el PATH.
+            # gpu-screen-recorder va en --suffix para que /run/wrappers/bin/gsr-kms-server
+            # (con cap_sys_admin+ep cuando programs.gpu-screen-recorder.enable = true)
+            # tenga prioridad sobre el store sin privilegios.
             postInstall = ''
               wrapProgram $out/bin/ressy-clips \
                 --prefix PATH : ${pkgs.lib.makeBinPath [
                   pkgs.wf-recorder
-                  pkgs.whisper-cpp
+                  whisperCpp
                   pkgs.ffmpeg
                   pkgs.pipewire
+                ]} \
+                --suffix PATH : ${pkgs.lib.makeBinPath [
+                  pkgs.gpu-screen-recorder
                 ]}
             '';
 
@@ -63,13 +70,14 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          whisperCpp = pkgs.whisper-cpp.override { vulkanSupport = true; };
         in
         {
           default = pkgs.mkShell {
             packages = [
               pkgs.go
               pkgs.wf-recorder
-              pkgs.whisper-cpp
+              whisperCpp
               pkgs.ffmpeg
               pkgs.pipewire
             ];
