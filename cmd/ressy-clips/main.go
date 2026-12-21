@@ -280,6 +280,13 @@ func main() {
 				log.Printf("modelo small de confirmación no disponible (%v): se confirma con el principal", err)
 			}
 		}()
+		// El modelo Silero VAD de whisper-cli baja también en segundo plano;
+		// mientras tanto whisper-cli corre sin flags VAD.
+		go func() {
+			if err := voice.EnsureVADModel(ctx); err != nil {
+				log.Printf("modelo VAD no disponible (%v): se transcribe sin VAD", err)
+			}
+		}()
 	}
 	if !*noVoice {
 		tr, err := voice.NewWhisperTranscriber(*whisperBin, *whisperModel, cfg.WhisperLang, 15*time.Second)

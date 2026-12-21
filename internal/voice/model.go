@@ -13,24 +13,29 @@ import (
 	"time"
 )
 
-// Modelo por defecto: base cuantizado multilingüe (español suficiente para
-// órdenes cortas, ~57 MB). Descarga única a datos locales del usuario.
+// Modelo por defecto: small cuantizado multilingüe (más preciso en segmentos
+// cortos; aprovecha whisper-cpp con Vulkan en GPU). Descarga única a datos
+// locales del usuario.
 const (
-	DefaultModelURL    = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin"
-	DefaultModelSHA256 = "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"
-	// Modelo de confirmación (pasadas neutra/sin prompt): más preciso en
-	// segmentos cortos que el base; se descarga solo en segundo plano.
-	SmallModelURL    = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin"
-	SmallModelSHA256 = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"
+	DefaultModelURL    = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin"
+	DefaultModelSHA256 = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"
+	// El modelo de confirmación es el mismo small: se mantienen los nombres
+	// para compatibilidad con llamadas existentes.
+	SmallModelURL    = DefaultModelURL
+	SmallModelSHA256 = DefaultModelSHA256
+	// Modelo Silero VAD nativo de whisper-cpp (~885 KB) para descartar
+	// silencios/ruido antes de decodificar.
+	VADModelURL    = "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin"
+	VADModelSHA256 = "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"
 )
 
 // DefaultModelPath es donde vive el modelo si el usuario no configuró otro.
 func DefaultModelPath() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "ggml-base-q5_1.bin"
+		return "ggml-small-q5_1.bin"
 	}
-	return filepath.Join(home, ".local", "share", "ressy-clips", "models", "ggml-base-q5_1.bin")
+	return filepath.Join(home, ".local", "share", "ressy-clips", "models", "ggml-small-q5_1.bin")
 }
 
 // EnsureModel descarga el modelo por defecto si falta (verificando sha256).
@@ -40,16 +45,26 @@ func EnsureModel(ctx context.Context, path string) error {
 
 // DefaultSmallModelPath es donde vive el modelo de confirmación.
 func DefaultSmallModelPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "ggml-small-q5_1.bin"
-	}
-	return filepath.Join(home, ".local", "share", "ressy-clips", "models", "ggml-small-q5_1.bin")
+	return DefaultModelPath()
 }
 
 // EnsureSmallModel descarga el modelo de confirmación si falta.
 func EnsureSmallModel(ctx context.Context) error {
 	return ensureModelFrom(ctx, DefaultSmallModelPath(), SmallModelURL, SmallModelSHA256)
+}
+
+// DefaultVADModelPath es donde vive el modelo Silero VAD de whisper-cli.
+func DefaultVADModelPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "ggml-silero-v5.1.2.bin"
+	}
+	return filepath.Join(home, ".local", "share", "ressy-clips", "models", "ggml-silero-v5.1.2.bin")
+}
+
+// EnsureVADModel descarga el modelo Silero VAD si falta (verificando sha256).
+func EnsureVADModel(ctx context.Context) error {
+	return ensureModelFrom(ctx, DefaultVADModelPath(), VADModelURL, VADModelSHA256)
 }
 
 func ensureModelFrom(ctx context.Context, path, url, wantSHA string) error {

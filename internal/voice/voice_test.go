@@ -588,14 +588,22 @@ func TestConfirmOrder_RejectsNoWakeWithOneVerifier(t *testing.T) {
 	}
 }
 
-func TestConfirmOrder_RejectsWakeDistanceTooFar(t *testing.T) {
-	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 28.0, false, 0, 22.0, 4, 30*time.Second, 5*time.Minute)
-	if got != "" {
-		t.Fatalf("distancia >=28 no debe confirmar: %q", got)
+func TestConfirmOrder_AcceptsHighDistWhenBothUnbiasedConfirm(t *testing.T) {
+	// S3: sin veto duro de DTW, una orden confirmada por ambas pasadas sin
+	// sesgo con la misma duración se acepta aunque DTW no despertara o la
+	// distancia sea alta.
+	got := confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 40.0, false, 0, 22.0, 4, 30*time.Second, 5*time.Minute)
+	if got != "Ressy, clipea 15 segundos" {
+		t.Fatalf("distancia alta con ambas pasadas sin sesgo debe confirmar, got %q", got)
 	}
-	got = confirmOrder("Ressy, clipea 15 segundos", "Resi, clipea 15 segundos", "Reci, clipea 15 segundos", 30.0, true, 300, 22.0, 4, 30*time.Second, 5*time.Minute)
+}
+
+func TestConfirmOrder_RejectsHighDistWithoutUnbiasedConfirmation(t *testing.T) {
+	// S3: el rechazo de alucinaciones se mantiene cuando la verificación sin
+	// sesgo no confirma la orden, aunque el primario parezca una orden.
+	got := confirmOrder("Ressy, clipea un minuto.", "(música)", "(ruido)", 40.0, false, 0, 22.0, 4, 30*time.Second, 5*time.Minute)
 	if got != "" {
-		t.Fatalf("distancia lejana no debe confirmar ni con wake: %q", got)
+		t.Fatalf("alucinación sin confirmación sin sesgo debe rechazarse, got %q", got)
 	}
 }
 
@@ -796,6 +804,76 @@ func TestDumpCandidateAudioWritesWAV(t *testing.T) {
 	if len(data) != 44+6 || string(data[:4]) != "RIFF" {
 		t.Fatalf("WAV mal formado: %d bytes", len(data))
 	}
+}
+
+func TestRunAlwaysAppliesAcousticFiltersEvenWithWake(t *testing.T) {
+	// S3: un falso positivo de wake no debe saltarse los filtros acústicos:
+	// un tarareo tonal se descarta antes del ASR aunque wake=true.
+	wakeCalled := make(chan struct{}, 1)
+	wakeStub := func(samples []int16) (int, float64, bool, float64, int) {
+		select {
+		case wakeCalled <- struct{}{}:
+		default:
+		}
+		return 0, 10.0, true, 20.0, 5
+	}
+	tr := &countingTranscriber{}
+	frames := make(chan []int16, 1000)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go runWithWake(ctx, frames, tr, wakeStub, func(end time.Time, text string) {})
+	for i := 0; i < 40; i++ {
+		frames <- sineFrame(220, 12000)
+	}
+	for i := 0; i < 60; i++ {
+		frames <- constFrame(0)
+	}
+	select {
+	case <-wakeCalled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("el enunciado tonal nunca llegó a evaluarse")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if tr.calls != 0 {
+		t.Fatalf("el tarareo con wake=true no debe llegar al ASR: calls=%d", tr.calls)
+	}
+}
+
+func TestRunDumpsAcceptedUtteranceWAVWhenOptedIn(t *testing.T) {
+	// Sin opt-in no se escribe audio del micrófono a disco.
+	cacheNoOpt := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheNoOpt)
+	t.Setenv("RESSY_DUMP_CANDIDATES", "")
+	t.Setenv("RESSY_DUMP_ACCEPTED", "")
+	ct := confirmFake{primary: "Ressy, clipea esto.", neutral: "Recyclipea esto.", noPrompt: "Recyclepea esto."}
+	if called, _ := runOneUtterance(t, ct, speechLikeFrames(t)); !called {
+		t.Fatal("el enunciado debía aceptarse")
+	}
+	if entries, err := os.ReadDir(filepath.Join(cacheNoOpt, "ressy-clips", "candidates")); err == nil && len(entries) > 0 {
+		t.Fatalf("sin opt-in no debe escribir WAVs: %v", entries)
+	}
+	// Con RESSY_DUMP_ACCEPTED=1 se guarda el WAV aceptado con etiqueta accept.
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("RESSY_DUMP_ACCEPTED", "1")
+	if called, _ := runOneUtterance(t, ct, speechLikeFrames(t)); !called {
+		t.Fatal("el enunciado debía aceptarse")
+	}
+	dir := filepath.Join(cache, "ressy-clips", "candidates")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		entries, err := os.ReadDir(dir)
+		if err == nil {
+			for _, e := range entries {
+				if strings.Contains(e.Name(), "_accept_") && strings.HasSuffix(e.Name(), ".wav") {
+					return
+				}
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	entries, _ := os.ReadDir(dir)
+	t.Fatalf("no se guardó WAV accept en %s: %v", dir, entries)
 }
 
 func TestRunSkipsASRForLongUtteranceWithoutWake(t *testing.T) {
