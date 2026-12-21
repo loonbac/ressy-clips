@@ -713,6 +713,9 @@ func TestCandidateDumpFilename(t *testing.T) {
 	}{
 		{"accept dist<10 offset 0", "accept", 8.4, 0, "20261219-080405.012_accept_d8.4_o0ms.wav"},
 		{"reject dist 24.1", "reject", 24.1, 900, "20261219-080405.012_reject_d24.1_o900ms.wav"},
+		{"filter_unvoiced preserved", "filter_unvoiced", 17.9, 750, "20261219-080405.012_filter_unvoiced_d17.9_o750ms.wav"},
+		{"filter_tonal preserved", "filter_tonal", 20.9, 350, "20261219-080405.012_filter_tonal_d20.9_o350ms.wav"},
+		{"filter_impulsive preserved", "filter_impulsive", 19.2, 400, "20261219-080405.012_filter_impulsive_d19.2_o400ms.wav"},
 		{"unknown outcome sanitized", "raro", 30.0, 1500, "20261219-080405.012_reject_d30.0_o1500ms.wav"},
 	}
 	for _, tc := range cases {
@@ -1003,5 +1006,55 @@ func TestRunAuditPathShortCircuitsNoPromptWhenNeutralRejects(t *testing.T) {
 	}
 	if got := tr.noPromptCalls.Load(); got != 0 {
 		t.Fatalf("noPromptCalls = %d, quiero 0 (debe cortocircuitar si neutral no coincide)", got)
+	}
+}
+
+func TestRunDumpsWakeFilteredAudioWhenOptedIn(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("RESSY_DUMP_CANDIDATES", "1")
+	t.Setenv("RESSY_DUMP_ACCEPTED", "")
+
+	wakeStub := func([]int16) (int, float64, bool, float64, int) {
+		return 12000, 17.9, true, 21.5, 6
+	}
+	tr := &countingTranscriber{}
+	frames := make(chan []int16, 512)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runWithWake(ctx, frames, tr, wakeStub, func(time.Time, string) {})
+	}()
+	// Ruido aperiódico (carraspera) con wake=true: descartado por hasVoicedStructure,
+	// pero guardado como filter_unvoiced para clasificación y entrenamiento.
+	rng := rand.New(rand.NewSource(7))
+	for i := 0; i < 40; i++ {
+		frames <- speechLikeFrame(rng, false)
+	}
+	for i := 0; i < 60; i++ {
+		frames <- constFrame(0)
+	}
+	time.Sleep(350 * time.Millisecond)
+	cancel()
+	<-done
+
+	if tr.calls != 0 {
+		t.Fatalf("ruido aperiódico no debe llegar al ASR: calls=%d", tr.calls)
+	}
+	entries, err := os.ReadDir(filepath.Join(cache, "ressy-clips", "candidates"))
+	if err != nil {
+		t.Fatalf("ReadDir candidates: %v", err)
+	}
+	found := false
+	for _, e := range entries {
+		if strings.Contains(e.Name(), "_filter_unvoiced_d17.9_o750ms.wav") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("esperaba WAV con etiqueta _filter_unvoiced_d17.9_o750ms.wav, tengo: %v", entries)
 	}
 }

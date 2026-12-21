@@ -43,6 +43,36 @@ func TestHasVoicedStructure(t *testing.T) {
 	if hasVoicedStructure(make([]int16, FrameSamples*50)) {
 		t.Fatal("el silencio no debe pasar el gate")
 	}
+	// Voz grave (100 Hz y 120 Hz, lag 133-160 en frames de 320 muestras):
+	// la autocorrelación normalizada por energía solapada no debe sesgar
+	// contra tonos graves de voz masculina relajada.
+	for _, f0 := range []float64{100, 120} {
+		var low []int16
+		for i := 0; i < 40; i++ {
+			if i%9 < 6 {
+				f := make([]int16, FrameSamples)
+				for j := range f {
+					sec := float64(j) / float64(DefaultSampleRate)
+					f[j] = int16(5000*math.Sin(2*math.Pi*f0*sec) + 2000*math.Sin(2*math.Pi*2*f0*sec))
+				}
+				low = append(low, f...)
+			} else {
+				low = append(low, speechLikeFrame(rng, false)...)
+			}
+		}
+		if !hasVoicedStructure(low) {
+			t.Fatalf("voz grave %.0f Hz debe pasar hasVoicedStructure", f0)
+		}
+	}
+	// Voz suave/baja (hablando bajito de noche): amplitud reducida pero con
+	// estructura periódica clara.
+	quiet := make([]int16, len(speech))
+	for i, s := range speech {
+		quiet[i] = int16(float64(s) * 0.08)
+	}
+	if !hasVoicedStructure(quiet) {
+		t.Fatal("voz baja/suave debe pasar hasVoicedStructure")
+	}
 }
 
 func TestSyllableNucleiGate(t *testing.T) {
