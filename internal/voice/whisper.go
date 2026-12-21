@@ -115,6 +115,28 @@ func (w *WhisperTranscriber) confirmModel() string {
 	return w.Model
 }
 
+// whisperEnv acota los hilos de BLAS/OpenMP al mismo tope que `-t 2` para que,
+// si whisper-cli cae a CPU (sin GPU Vulkan), no sature más núcleos de los pedidos.
+func whisperEnv(base []string) []string {
+	hasOpenBLAS, hasOMP := false, false
+	for _, kv := range base {
+		if strings.HasPrefix(kv, "OPENBLAS_NUM_THREADS=") {
+			hasOpenBLAS = true
+		} else if strings.HasPrefix(kv, "OMP_NUM_THREADS=") {
+			hasOMP = true
+		}
+	}
+	out := make([]string, len(base), len(base)+2)
+	copy(out, base)
+	if !hasOpenBLAS {
+		out = append(out, "OPENBLAS_NUM_THREADS=2")
+	}
+	if !hasOMP {
+		out = append(out, "OMP_NUM_THREADS=2")
+	}
+	return out
+}
+
 func (w *WhisperTranscriber) transcribe(ctx context.Context, samples []int16, sampleRate int, prompt, model string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, w.Timeout)
 	defer cancel()
@@ -129,7 +151,9 @@ func (w *WhisperTranscriber) transcribe(ctx context.Context, samples []int16, sa
 	}
 	prefix := filepath.Join(dir, "utt")
 	args := w.args(wavPath, prefix, prompt, model)
-	out, err := exec.CommandContext(ctx, w.Bin, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, w.Bin, args...)
+	cmd.Env = whisperEnv(os.Environ())
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("whisper-cli: %w: %s", err, strings.TrimSpace(string(out)))
 	}

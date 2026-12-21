@@ -20,6 +20,7 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          whisperCpp = pkgs.whisper-cpp.override { vulkanSupport = true; };
         in
         {
           default = pkgs.buildGoModule {
@@ -35,7 +36,7 @@
               wrapProgram $out/bin/ressy-clips \
                 --prefix PATH : ${pkgs.lib.makeBinPath [
                   pkgs.wf-recorder
-                  pkgs.whisper-cpp
+                  whisperCpp
                   pkgs.ffmpeg
                   pkgs.pipewire
                 ]}
@@ -63,13 +64,14 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          whisperCpp = pkgs.whisper-cpp.override { vulkanSupport = true; };
         in
         {
           default = pkgs.mkShell {
             packages = [
               pkgs.go
               pkgs.wf-recorder
-              pkgs.whisper-cpp
+              whisperCpp
               pkgs.ffmpeg
               pkgs.pipewire
             ];

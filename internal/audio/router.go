@@ -434,16 +434,17 @@ func (r *Router) watch(ctx context.Context) {
 		retryWait = 2 * time.Second
 	}
 	for {
-		if err := r.runMonitor(ctx); err != nil && ctx.Err() == nil {
-			r.mu.Lock()
-			stopped := r.stopped
-			r.mu.Unlock()
-			if stopped {
-				return
-			}
-			log.Printf("audio: pw-dump --monitor terminó (%v); reintento en %s", err, retryWait)
-			r.reconcile(ctx)
+		err := r.runMonitor(ctx)
+		r.mu.Lock()
+		stopped := r.stopped
+		r.mu.Unlock()
+		if stopped || ctx.Err() != nil {
+			return
 		}
+		if err != nil {
+			log.Printf("audio: pw-dump --monitor terminó (%v); reintento en %s", err, retryWait)
+		}
+		r.reconcile(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -472,6 +473,9 @@ func (r *Router) runMonitor(ctx context.Context) error {
 	r.mu.Unlock()
 
 	readErr := r.consumeMonitor(ctx, out)
+	if readErr != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
 	waitErr := cmd.Wait()
 	r.mu.Lock()
 	if r.monCmd == cmd {
