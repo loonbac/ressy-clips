@@ -2,7 +2,10 @@ package audio
 
 import (
 	"context"
+	"errors"
+	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -287,5 +290,30 @@ func TestRouterConsumeMonitorReconcilesIncrementally(t *testing.T) {
 	}
 	if len(linked) != 2 || linked[0] != "pw-link 40 32" || linked[1] != "pw-link 41 33" {
 		t.Fatalf("burst enlaces = %v, quiero [pw-link 40 32, pw-link 41 33] sin duplicar FL", linked)
+	}
+}
+
+func TestRouterConsumeMonitorRetriesFailedLink(t *testing.T) {
+	pr, pw := io.Pipe()
+	var attempts atomic.Int32
+	done := make(chan struct{})
+	r := &Router{pollEvery: 20 * time.Millisecond, now: time.Now, runLink: func(_ context.Context, _ ...string) error {
+		if attempts.Add(1) == 1 {
+			return errors.New("puerto activándose")
+		}
+		close(done)
+		return nil
+	}}
+	errCh := make(chan error, 1)
+	go func() { errCh <- r.consumeMonitor(context.Background(), pr) }()
+	_, _ = io.WriteString(pw, `[{"id":10,"type":"PipeWire:Interface:Node","info":{"props":{"node.name":"ressy_escritorio","media.class":"Audio/Sink"}}},{"id":11,"type":"PipeWire:Interface:Node","info":{"props":{"node.name":"ressy_discord","media.class":"Audio/Sink"}}},{"id":32,"type":"PipeWire:Interface:Port","info":{"props":{"node.id":11,"port.name":"playback_FL","port.direction":"in","audio.channel":"FL"}}},{"id":20,"type":"PipeWire:Interface:Node","info":{"props":{"node.name":"Equibop","media.class":"Stream/Output/Audio","application.name":"Equibop"}}},{"id":40,"type":"PipeWire:Interface:Port","info":{"props":{"node.id":20,"port.name":"output_FL","port.direction":"out","audio.channel":"FL"}}}]`)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatalf("no reintentó pw-link (attempts=%d)", attempts.Load())
+	}
+	_ = pw.Close()
+	if err := <-errCh; err != nil {
+		t.Fatalf("consumeMonitor: %v", err)
 	}
 }

@@ -490,28 +490,46 @@ func (r *Router) runMonitor(ctx context.Context) error {
 
 // consumeMonitor decodifica la secuencia de arrays JSON emitidos por
 // `pw-dump --monitor` y reconcilia los enlaces solo cuando cambia algún Node,
-// Port o Link.
+// Port o Link. Si algún pw-link falla de forma transitoria, programa un
+// reintento acotado (pollEvery) aunque no lleguen nuevos deltas.
 func (r *Router) consumeMonitor(ctx context.Context, rd io.Reader) error {
-	dec := json.NewDecoder(rd)
-	var state GraphState
-	// inFlight recuerda pares (outNode,outPort,inNode,inPort) ya enlazados con
-	// éxito en esta sesión del monitor para no emitir pw-link duplicados si
-	// llega otro delta antes de que PipeWire publique el objeto Link.
-	inFlight := map[[4]int]bool{}
-	for {
-		var raw []rawDumpObject
-		if err := dec.Decode(&raw); err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
+	type decodeMsg struct {
+		raw []rawDumpObject
+		err error
+	}
+	msgs := make(chan decodeMsg, 1)
+	go func() {
+		defer close(msgs)
+		for dec := json.NewDecoder(rd); ; {
+			var raw []rawDumpObject
+			err := dec.Decode(&raw)
+			select {
+			case msgs <- decodeMsg{raw: raw, err: err}:
+			case <-ctx.Done():
+				return
 			}
-			return err
+			if err != nil {
+				return
+			}
 		}
-		if !state.applyObjects(raw) {
-			continue
+	}()
+
+	retryWait := r.pollEvery
+	if retryWait <= 0 {
+		retryWait = 2 * time.Second
+	}
+	var state GraphState
+	inFlight := map[[4]int]bool{}
+	var retryTimer *time.Timer
+	var retryC <-chan time.Time
+	defer func() {
+		if retryTimer != nil {
+			retryTimer.Stop()
 		}
+	}()
+
+	reconcileNow := func() {
 		d := state.Dump()
-		// Limpiar de inFlight los enlaces que ya aparecen en el grafo o cuyo
-		// nodo de salida desapareció.
 		liveNode := map[int]bool{}
 		for _, n := range d.Nodes {
 			liveNode[n.ID] = true
@@ -524,7 +542,40 @@ func (r *Router) consumeMonitor(ctx context.Context, rd io.Reader) error {
 				delete(inFlight, k)
 			}
 		}
-		r.reconcileDumpWithPending(ctx, d, inFlight)
+		if r.reconcileDumpWithPending(ctx, d, inFlight) {
+			if retryTimer == nil {
+				retryTimer = time.NewTimer(retryWait)
+				retryC = retryTimer.C
+			}
+		} else if retryTimer != nil {
+			retryTimer.Stop()
+			retryTimer, retryC = nil, nil
+		}
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-retryC:
+			retryTimer = nil
+			retryC = nil
+			reconcileNow()
+		case msg, ok := <-msgs:
+			if !ok {
+				return nil
+			}
+			if msg.err != nil {
+				if errors.Is(msg.err, io.EOF) {
+					return nil
+				}
+				return msg.err
+			}
+			if !state.applyObjects(msg.raw) {
+				continue
+			}
+			reconcileNow()
+		}
 	}
 }
 
@@ -540,11 +591,12 @@ func (r *Router) reconcile(ctx context.Context) {
 	r.reconcileDumpWithPending(ctx, d, nil)
 }
 
-func (r *Router) reconcileDumpWithPending(ctx context.Context, d Dump, inFlight map[[4]int]bool) {
+func (r *Router) reconcileDumpWithPending(ctx context.Context, d Dump, inFlight map[[4]int]bool) bool {
 	esc, dis := BusIDs(d)
 	if esc == 0 || dis == 0 {
-		return
+		return false
 	}
+	hadError := false
 	for _, spec := range MissingLinks(d, esc, dis) {
 		key := [4]int{spec.OutNode, spec.OutPort, spec.InNode, spec.InPort}
 		if inFlight != nil && inFlight[key] {
@@ -552,6 +604,7 @@ func (r *Router) reconcileDumpWithPending(ctx context.Context, d Dump, inFlight 
 		}
 		if err := r.runLink(ctx, "pw-link", fmt.Sprintf("%d", spec.OutPort), fmt.Sprintf("%d", spec.InPort)); err != nil {
 			log.Printf("audio: enlazar stream %d al bus: %v", spec.StreamID, err)
+			hadError = true
 			continue
 		}
 		if inFlight != nil {
@@ -559,6 +612,7 @@ func (r *Router) reconcileDumpWithPending(ctx context.Context, d Dump, inFlight 
 		}
 	}
 	r.noteDiscordStreams(d)
+	return hadError
 }
 
 // noteDiscordStreams actualiza los intervalos de actividad de Discord según
