@@ -35,8 +35,37 @@ type whisperServer struct {
 	model   string
 	vadPath string
 	idle    *time.Timer
+	idleGen uint64
 	closed  bool
 	client  *http.Client
+}
+
+// cappedBuffer retiene como máximo max bytes de stderr para diagnóstico de
+// arranque sin crecer sin límite durante la vida del proceso residente.
+type cappedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	max int
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rem := c.max - c.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			c.buf.Write(p[:rem])
+		} else {
+			c.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (c *cappedBuffer) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
 }
 
 func newWhisperServer() *whisperServer {
@@ -101,9 +130,9 @@ func (s *whisperServer) ensureRunning(ctx context.Context, bin, model, lang, vad
 		return s.baseURL, nil
 	}
 	s.stopLocked()
-	if err := s.startLocked(ctx, bin, model, lang, vadPath); err != nil {
+	if err := s.startLocked(ctx, bin, model, lang, vadPath, vadPath); err != nil {
 		if vadPath != "" && ctx.Err() == nil {
-			if err2 := s.startLocked(ctx, bin, model, lang, ""); err2 == nil {
+			if err2 := s.startLocked(ctx, bin, model, lang, "", vadPath); err2 == nil {
 				s.resetIdleLocked(idleTimeout)
 				return s.baseURL, nil
 			}
@@ -114,16 +143,16 @@ func (s *whisperServer) ensureRunning(ctx context.Context, bin, model, lang, vad
 	return s.baseURL, nil
 }
 
-func (s *whisperServer) startLocked(ctx context.Context, bin, model, lang, vadPath string) error {
+func (s *whisperServer) startLocked(ctx context.Context, bin, model, lang, actualVAD, requestedVAD string) error {
 	port, err := freeLocalPort()
 	if err != nil {
 		return err
 	}
-	args := serverArgs(port, model, lang, vadPath)
+	args := serverArgs(port, model, lang, actualVAD)
 	cmd := exec.Command(bin, args...)
 	cmd.Env = whisperEnv(os.Environ())
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := &cappedBuffer{max: 8192}
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -142,8 +171,8 @@ func (s *whisperServer) startLocked(ctx context.Context, bin, model, lang, vadPa
 	s.exited = exited
 	s.baseURL = baseURL
 	s.model = model
-	s.vadPath = vadPath
-	log.Printf("whisper-server activo en %s (modelo %s, vad=%v)", baseURL, filepath.Base(model), vadPath != "")
+	s.vadPath = requestedVAD
+	log.Printf("whisper-server activo en %s (modelo %s, vad=%v)", baseURL, filepath.Base(model), actualVAD != "")
 	return nil
 }
 
@@ -197,13 +226,15 @@ func (s *whisperServer) resetIdleLocked(d time.Duration) {
 		s.idle.Stop()
 		s.idle = nil
 	}
+	s.idleGen++
+	gen := s.idleGen
 	if d <= 0 {
 		return
 	}
 	s.idle = time.AfterFunc(d, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.cmd != nil {
+		if s.idleGen == gen && s.cmd != nil {
 			log.Printf("whisper-server detenido por inactividad (%s)", d)
 			s.stopLocked()
 		}
@@ -211,6 +242,7 @@ func (s *whisperServer) resetIdleLocked(d time.Duration) {
 }
 
 func (s *whisperServer) stopLocked() {
+	s.idleGen++
 	if s.idle != nil {
 		s.idle.Stop()
 		s.idle = nil

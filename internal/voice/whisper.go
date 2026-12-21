@@ -209,18 +209,24 @@ func whisperEnv(base []string) []string {
 	return out
 }
 
-func (w *WhisperTranscriber) transcribe(ctx context.Context, samples []int16, sampleRate int, prompt, model string) (string, error) {
+func (w *WhisperTranscriber) transcribe(parentCtx context.Context, samples []int16, sampleRate int, prompt, model string) (string, error) {
 	timeout := w.Timeout
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	wav := writeWAV(samples, sampleRate)
 	vadPath := w.vadModel()
-	if text, ok := w.transcribeViaServer(ctx, wav, prompt, model, vadPath); ok {
-		return text, nil
+	srvCtx, srvCancel := context.WithTimeout(parentCtx, timeout)
+	srvText, ok := w.transcribeViaServer(srvCtx, wav, prompt, model, vadPath)
+	srvCancel()
+	if ok {
+		return srvText, nil
 	}
+	if parentCtx.Err() != nil {
+		return "", parentCtx.Err()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, timeout)
+	defer cancel()
 	dir, err := os.MkdirTemp("", "ressy-clips-asr-*")
 	if err != nil {
 		return "", err
