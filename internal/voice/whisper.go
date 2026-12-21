@@ -5,25 +5,33 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
 // ErrASRDisabled indica que falta el binario o el modelo de whisper.cpp.
 var ErrASRDisabled = fmt.Errorf("ASR no configurado: falta whisper-cli o el modelo")
 
-// WhisperTranscriber transcribe con whisper.cpp en un subproceso por enunciado.
+// WhisperTranscriber ejecuta whisper-server (residente en 127.0.0.1) con
+// respaldo automático a whisper-cli si el servidor no está disponible o falla.
 type WhisperTranscriber struct {
 	Bin          string
+	ServerBin    string        // binario whisper-server; vacío = busca junto a Bin o en PATH
+	IdleTimeout  time.Duration // inactividad antes de apagar whisper-server (0 = 5m; <0 = desactiva servidor)
 	Model        string
 	ConfirmModel string // modelo para pasadas de confirmación; vacío = small por defecto si existe, si no el principal
 	VADModel     string // modelo Silero VAD de whisper-cli; vacío = DefaultVADModelPath() si existe
 	Lang         string
 	Prompt       string
 	Timeout      time.Duration
+
+	srvOnce sync.Once
+	srv     *whisperServer
 }
 
 // DefaultPrompt sesga al decodificador hacia el vocabulario mínimo de órdenes:
@@ -49,6 +57,46 @@ func NewWhisperTranscriber(bin, model, lang string, timeout time.Duration) (*Whi
 		timeout = 15 * time.Second
 	}
 	return &WhisperTranscriber{Bin: bin, Model: model, ConfirmModel: DefaultSmallModelPath(), VADModel: DefaultVADModelPath(), Lang: lang, Prompt: DefaultPrompt, Timeout: timeout}, nil
+}
+
+// Close detiene el proceso whisper-server residente si está activo.
+func (w *WhisperTranscriber) Close() error {
+	if w == nil {
+		return nil
+	}
+	w.srvOnce.Do(func() { w.srv = newWhisperServer() })
+	w.srv.close()
+	return nil
+}
+
+func (w *WhisperTranscriber) idleTimeout() time.Duration {
+	if w.IdleTimeout == 0 {
+		return defaultServerIdleTimeout
+	}
+	return w.IdleTimeout
+}
+
+func (w *WhisperTranscriber) transcribeViaServer(ctx context.Context, wav []byte, prompt, model, vadPath string) (string, bool) {
+	if w.IdleTimeout < 0 {
+		return "", false
+	}
+	srvBin := resolveWhisperServerBin(w.Bin, w.ServerBin)
+	if srvBin == "" {
+		return "", false
+	}
+	w.srvOnce.Do(func() { w.srv = newWhisperServer() })
+	baseURL, err := w.srv.ensureRunning(ctx, srvBin, model, w.Lang, vadPath, w.idleTimeout())
+	if err != nil {
+		log.Printf("whisper-server no disponible (%v): usando whisper-cli", err)
+		return "", false
+	}
+	text, err := w.srv.infer(ctx, baseURL, wav, prompt)
+	if err != nil {
+		log.Printf("whisper-server error (%v): reiniciando y cayendo a whisper-cli", err)
+		w.srv.stop()
+		return "", false
+	}
+	return text, true
 }
 
 func writeWAV(samples []int16, sampleRate int) []byte {
@@ -162,19 +210,27 @@ func whisperEnv(base []string) []string {
 }
 
 func (w *WhisperTranscriber) transcribe(ctx context.Context, samples []int16, sampleRate int, prompt, model string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, w.Timeout)
+	timeout := w.Timeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	wav := writeWAV(samples, sampleRate)
+	vadPath := w.vadModel()
+	if text, ok := w.transcribeViaServer(ctx, wav, prompt, model, vadPath); ok {
+		return text, nil
+	}
 	dir, err := os.MkdirTemp("", "ressy-clips-asr-*")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
 	wavPath := filepath.Join(dir, "utt.wav")
-	if err := os.WriteFile(wavPath, writeWAV(samples, sampleRate), 0o600); err != nil {
+	if err := os.WriteFile(wavPath, wav, 0o600); err != nil {
 		return "", err
 	}
 	prefix := filepath.Join(dir, "utt")
-	vadPath := w.vadModel()
 	args := w.argsWithVAD(wavPath, prefix, prompt, model, vadPath)
 	cmd := exec.CommandContext(ctx, w.Bin, args...)
 	cmd.Env = whisperEnv(os.Environ())

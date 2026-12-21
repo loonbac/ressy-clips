@@ -572,11 +572,16 @@ func runWithWake(ctx context.Context, frames <-chan []int16, tr Transcriber, wak
 								log.Printf("confirmación neutral: %v", nErr)
 								neutralText = ""
 							}
-							var npErr error
-							noPromptText, npErr = ct.TranscribeNoPrompt(ctx, verifSamples, DefaultSampleRate)
-							if npErr != nil {
-								log.Printf("confirmación sin prompt: %v", npErr)
-								noPromptText = ""
+							// Cortocircuito: confirmOrder exige que AMBAS pasadas
+							// (neutral y sin prompt) coincidan con la duración de cmd.
+							// Si la neutral ya falló o difiere, ahorrar la segunda pasada.
+							if neutralCmd, pErr := grammar.Parse(neutralText, 30*time.Second, 5*time.Minute); pErr == nil && neutralCmd.Duration == cmd.Duration {
+								var npErr error
+								noPromptText, npErr = ct.TranscribeNoPrompt(ctx, verifSamples, DefaultSampleRate)
+								if npErr != nil {
+									log.Printf("confirmación sin prompt: %v", npErr)
+									noPromptText = ""
+								}
 							}
 						}
 						confirmed := confirmOrder(text, neutralText, noPromptText, wakeDist, wake, wakeOffMs, plateauMean, width28, 30*time.Second, 5*time.Minute)

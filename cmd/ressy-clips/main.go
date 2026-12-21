@@ -288,11 +288,14 @@ func main() {
 			}
 		}()
 	}
+	var voiceTr *voice.WhisperTranscriber
 	if !*noVoice {
 		tr, err := voice.NewWhisperTranscriber(*whisperBin, *whisperModel, cfg.WhisperLang, 15*time.Second)
 		if err != nil {
 			log.Printf("voz desactivada: %v", err)
 		} else {
+			voiceTr = tr
+			defer voiceTr.Close()
 			frames, err := voice.AudioFrames(ctx, *ffmpegBin, *mic)
 			if err != nil {
 				log.Printf("micrófono no disponible, voz desactivada: %v", err)
@@ -341,6 +344,9 @@ func main() {
 		select {
 		case <-mgr.Fatal():
 			mgr.Stop() // os.Exit no ejecuta defers: parar procesos a mano antes de salir
+			if voiceTr != nil {
+				_ = voiceTr.Close()
+			}
 			if audioRouter != nil {
 				audioRouter.Stop()
 			}

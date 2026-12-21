@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -956,4 +957,51 @@ func (l *lengthRecordingTranscriber) TranscribeNeutral(ctx context.Context, s []
 func (l *lengthRecordingTranscriber) TranscribeNoPrompt(ctx context.Context, s []int16, sr int) (string, error) {
 	l.noPromptLen = len(s)
 	return "Recyclepea esto.", nil
+}
+
+type shortCircuitTranscriber struct {
+	neutralCalls  atomic.Int32
+	noPromptCalls atomic.Int32
+	neutralText   string
+}
+
+func (s *shortCircuitTranscriber) Transcribe(ctx context.Context, _ []int16, _ int) (string, error) {
+	return "Ressy, clipea 20 segundos.", nil
+}
+func (s *shortCircuitTranscriber) TranscribeNeutral(ctx context.Context, _ []int16, _ int) (string, error) {
+	s.neutralCalls.Add(1)
+	return s.neutralText, nil
+}
+func (s *shortCircuitTranscriber) TranscribeNoPrompt(ctx context.Context, _ []int16, _ int) (string, error) {
+	s.noPromptCalls.Add(1)
+	return "Ressy, clipea 20 segundos.", nil
+}
+
+func TestRunAuditPathShortCircuitsNoPromptWhenNeutralRejects(t *testing.T) {
+	tr := &shortCircuitTranscriber{neutralText: "hola que tal"}
+	frames := make(chan []int16, 512)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	noWake := func([]int16) (int, float64, bool, float64, int) { return 0, 35.0, false, 35.0, 0 }
+	go func() {
+		defer close(done)
+		runWithWake(ctx, frames, tr, noWake, func(time.Time, string) {})
+	}()
+	nextFrame := speechLikeFrames(t)
+	for i := 0; i < 60; i++ {
+		frames <- nextFrame()
+	}
+	for i := 0; i < 60; i++ {
+		frames <- constFrame(0)
+	}
+	time.Sleep(400 * time.Millisecond)
+	cancel()
+	<-done
+	if got := tr.neutralCalls.Load(); got != 1 {
+		t.Fatalf("neutralCalls = %d, quiero 1", got)
+	}
+	if got := tr.noPromptCalls.Load(); got != 0 {
+		t.Fatalf("noPromptCalls = %d, quiero 0 (debe cortocircuitar si neutral no coincide)", got)
+	}
 }
