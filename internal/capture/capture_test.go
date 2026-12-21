@@ -653,3 +653,19 @@ func TestResolveRecorderBin(t *testing.T) {
 		t.Fatalf("vacío con GSR disponible = %q, quiero gpu-screen-recorder", got)
 	}
 }
+
+func TestLoadSegmentListDurationsIgnoresNonFiniteValues(t *testing.T) {
+	dir := t.TempDir()
+	csv := strings.Join([]string{
+		"seg-00000.mkv,0.0,2.5",
+		"seg-00001.mkv,NaN,2.0",
+		"seg-00002.mkv,0.0,+Inf",
+		"seg-00003.mkv,-Inf,1.0",
+		"seg-00004.mkv,5.0,2.0",
+	}, "\n") + "\n"
+	os.WriteFile(filepath.Join(dir, "seg-video.csv"), []byte(csv), 0o644)
+	got := loadSegmentListDurations(dir)
+	if len(got) != 1 || got[filepath.Join(dir, "seg-00000.mkv")] != 2500*time.Millisecond {
+		t.Fatalf("loadSegmentListDurations = %v, quiero solo seg-00000.mkv=2.5s", got)
+	}
+}

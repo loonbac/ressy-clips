@@ -494,6 +494,10 @@ func (r *Router) runMonitor(ctx context.Context) error {
 func (r *Router) consumeMonitor(ctx context.Context, rd io.Reader) error {
 	dec := json.NewDecoder(rd)
 	var state GraphState
+	// inFlight recuerda pares (outNode,outPort,inNode,inPort) ya enlazados con
+	// éxito en esta sesión del monitor para no emitir pw-link duplicados si
+	// llega otro delta antes de que PipeWire publique el objeto Link.
+	inFlight := map[[4]int]bool{}
 	for {
 		var raw []rawDumpObject
 		if err := dec.Decode(&raw); err != nil {
@@ -505,7 +509,22 @@ func (r *Router) consumeMonitor(ctx context.Context, rd io.Reader) error {
 		if !state.applyObjects(raw) {
 			continue
 		}
-		r.reconcileDump(ctx, state.Dump())
+		d := state.Dump()
+		// Limpiar de inFlight los enlaces que ya aparecen en el grafo o cuyo
+		// nodo de salida desapareció.
+		liveNode := map[int]bool{}
+		for _, n := range d.Nodes {
+			liveNode[n.ID] = true
+		}
+		for _, l := range d.Links {
+			delete(inFlight, [4]int{l.OutNode, l.OutPort, l.InNode, l.InPort})
+		}
+		for k := range inFlight {
+			if !liveNode[k[0]] {
+				delete(inFlight, k)
+			}
+		}
+		r.reconcileDumpWithPending(ctx, d, inFlight)
 	}
 }
 
@@ -518,17 +537,25 @@ func (r *Router) reconcile(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	r.reconcileDump(ctx, d)
+	r.reconcileDumpWithPending(ctx, d, nil)
 }
 
-func (r *Router) reconcileDump(ctx context.Context, d Dump) {
+func (r *Router) reconcileDumpWithPending(ctx context.Context, d Dump, inFlight map[[4]int]bool) {
 	esc, dis := BusIDs(d)
 	if esc == 0 || dis == 0 {
 		return
 	}
 	for _, spec := range MissingLinks(d, esc, dis) {
+		key := [4]int{spec.OutNode, spec.OutPort, spec.InNode, spec.InPort}
+		if inFlight != nil && inFlight[key] {
+			continue
+		}
 		if err := r.runLink(ctx, "pw-link", fmt.Sprintf("%d", spec.OutPort), fmt.Sprintf("%d", spec.InPort)); err != nil {
 			log.Printf("audio: enlazar stream %d al bus: %v", spec.StreamID, err)
+			continue
+		}
+		if inFlight != nil {
+			inFlight[key] = true
 		}
 	}
 	r.noteDiscordStreams(d)

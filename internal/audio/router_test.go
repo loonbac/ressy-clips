@@ -265,4 +265,27 @@ func TestRouterConsumeMonitorReconcilesIncrementally(t *testing.T) {
 	if !closed {
 		t.Fatalf("esperaba 1 intervalo de Discord abierto y cerrado, got %d (closed=%v)", nIntervals, closed)
 	}
+
+	// Segundo delta con puerto FR antes de que PipeWire publique el Link del FL:
+	// no debe repetir pw-link 40 32.
+	streamWithBurst := `[
+	 {"id":10,"type":"PipeWire:Interface:Node","info":{"props":{"node.name":"ressy_escritorio","media.class":"Audio/Sink"}}},
+	 {"id":11,"type":"PipeWire:Interface:Node","info":{"props":{"node.name":"ressy_discord","media.class":"Audio/Sink"}}},
+	 {"id":32,"type":"PipeWire:Interface:Port","info":{"props":{"node.id":11,"port.name":"playback_FL","port.direction":"in","audio.channel":"FL"}}},
+	 {"id":33,"type":"PipeWire:Interface:Port","info":{"props":{"node.id":11,"port.name":"playback_FR","port.direction":"in","audio.channel":"FR"}}}
+	]
+	[
+	 {"id":20,"type":"PipeWire:Interface:Node","info":{"props":{"node.name":"Equibop","media.class":"Stream/Output/Audio","application.name":"Equibop"}}},
+	 {"id":40,"type":"PipeWire:Interface:Port","info":{"props":{"node.id":20,"port.name":"output_FL","port.direction":"out","audio.channel":"FL"}}}
+	]
+	[
+	 {"id":41,"type":"PipeWire:Interface:Port","info":{"props":{"node.id":20,"port.name":"output_FR","port.direction":"out","audio.channel":"FR"}}}
+	]`
+	linked = nil
+	if err := r.consumeMonitor(context.Background(), strings.NewReader(streamWithBurst)); err != nil {
+		t.Fatalf("consumeMonitor burst: %v", err)
+	}
+	if len(linked) != 2 || linked[0] != "pw-link 40 32" || linked[1] != "pw-link 41 33" {
+		t.Fatalf("burst enlaces = %v, quiero [pw-link 40 32, pw-link 41 33] sin duplicar FL", linked)
+	}
 }

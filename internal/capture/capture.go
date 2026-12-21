@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -238,8 +239,9 @@ func (m *Manager) recorderArgs() []string {
 		if kbps <= 0 {
 			kbps = 12000
 		}
-		// Sin -o: gpu-screen-recorder escribe el flujo Matroska en stdout
-		// (pipe hacia el segmentador ffmpeg -c:v copy).
+		// Sin -o: man gpu-screen-recorder.1 documenta "-o output: Required except
+		// when outputting to stdout". Pasar "-o -" crea un archivo literal "./-"
+		// en el directorio actual y deja stdout vacío.
 		return []string{
 			"-w", target,
 			"-f", strconv.Itoa(fps),
@@ -742,7 +744,10 @@ func loadSegmentListDurations(runDir string) map[string]time.Duration {
 			}
 			startSec, err1 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
 			endSec, err2 := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64)
-			if err1 != nil || err2 != nil || endSec <= startSec {
+			if err1 != nil || err2 != nil ||
+				math.IsNaN(startSec) || math.IsInf(startSec, 0) ||
+				math.IsNaN(endSec) || math.IsInf(endSec, 0) ||
+				endSec <= startSec || (endSec-startSec) > 86400 {
 				continue
 			}
 			name := filepath.Base(strings.TrimSpace(parts[0]))
